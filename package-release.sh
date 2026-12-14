@@ -52,7 +52,7 @@ else
 fi
 
 echo "==> Building Rust release binary..."
-CARGO_ARGS=(build --release --manifest-path src-tauri/Cargo.toml)
+CARGO_ARGS=(build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol)
 if $OFFLINE; then
     CARGO_ARGS+=(--offline)
 fi
