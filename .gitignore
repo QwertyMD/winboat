@@ -1,6 +1,8 @@
 node_modules
-dist
+/dist
+/dist-release
 build
+/src-tauri/target
 
 .vscode
 .idea
@@ -8,10 +10,5 @@ build
 result
 
 package-lock.json
-# src/renderer/public/*
-
-# Custom
-# *.exe
 temp
-# Guest server build output (both binaries + update payload)
 guest_server/dist/

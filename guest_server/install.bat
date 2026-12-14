@@ -31,9 +31,11 @@ xcopy "%OEM_DIR%\*" "%WB_DIR%\" /Y /E
 "%NSSM%" set WinBoatGuestServerUpdater Description "WinBoat Guest Server Updater on port 7150"
 "%NSSM%" set WinBoatGuestServerUpdater ObjectName "NT AUTHORITY\SYSTEM"
 
-:: Firewall rules for both services
+:: Firewall rules for both services and Remote Desktop
 netsh advfirewall firewall add rule name="Allow WinBoat API 7148" dir=in action=allow protocol=TCP localport=7148
 netsh advfirewall firewall add rule name="Allow WinBoat Updater 7150" dir=in action=allow protocol=TCP localport=7150
+netsh advfirewall firewall set rule group="remote desktop" new enable=Yes
+netsh advfirewall firewall add rule name="Allow RDP 3389" dir=in action=allow protocol=TCP localport=3389
 
 :: Start both services
 "%NSSM%" start WinBoatGuestServer

@@ -3,20 +3,22 @@ import vuePlugin from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
 import * as packageJson from "./package.json";
 
-const config = defineConfig({
+export default defineConfig({
+    clearScreen: false,
     root: path.join(__dirname, "src", "renderer"),
     publicDir: "public",
     server: {
-        port: 8080,
+        port: 1420,
+        strictPort: true,
     },
     define: {
         "import.meta.env.VITE_APP_VERSION": JSON.stringify(packageJson.version),
-        open: false,
     },
     build: {
-        outDir: path.join(__dirname, "build", "renderer"),
+        outDir: path.join(__dirname, "dist"),
         emptyOutDir: true,
-        chunkSizeWarningLimit: NaN, // Not needed for a desktop app
+        chunkSizeWarningLimit: NaN,
+        target: "es2022",
     },
     plugins: [
         vuePlugin({
@@ -27,11 +29,4 @@ const config = defineConfig({
             },
         }),
     ],
-    resolve: {
-        alias: {
-            path: "path-browserify",
-        },
-    },
 });
-
-export default config;

@@ -1,7 +1,7 @@
 <template>
-    <main 
+    <main
         class="overflow-hidden relative w-screen h-screen"
-        :class="{ animationsDisabled: 'disable-animations' }"
+        :class="{ 'disable-animations': animationsDisabled }"
     >
         <!-- Decoration -->
         <div
@@ -12,112 +12,38 @@
             style="filter: hue-rotate(45deg) blur(200px)"
         ></div>
 
-        <!-- Stripes for experimental -->
-        <div
-            v-show="wbConfig?.config.experimentalFeatures"
-            class="experimental-stripes absolute top-0 left-0 w-full h-[3rem] pointer-events-none z-[10] opacity-15 grayscale"
-        ></div>
-
         <!-- Titlebar -->
         <x-titlebar
-            @minimize="handleMinimize()"
+            data-tauri-drag-region
             @buttonclick="handleTitleBarEvent"
             class="backdrop-blur-xl bg-neutral-900/50"
         >
-            <x-label>WinBoat</x-label>
+            <x-label data-tauri-drag-region>WinBoat</x-label>
         </x-titlebar>
 
-        <!-- Updater -->
-        <dialog ref="updateDialog">
-            <Icon class="text-indigo-400 size-12" icon="mdi:cloud-upload"></Icon>
-            <template v-if="manualUpdateRequired">
-                <h3 class="mt-2">Manual Guest Server Update Required</h3>
-                <div class="max-w-[60vw]">
-                    <strong
-                        >WinBoat has encountered an issue while trying to update the Guest Server automatically. Please
-                        follow the steps below to manually update it:</strong
-                    >
-                    <ol class="mt-2 list-decimal list-inside">
-                        <li>
-                            Use VNC over at
-                            <a @click="openAnchorLink" :href="NOVNC_URL" target="_blank" rel="noopener noreferrer">
-                                {{ NOVNC_URL }}
-                            </a>
-                            to access Windows
-                        </li>
-                        <li>Press Win + R or search for <code>Run</code>, type in <code>services.msc</code></li>
-                        <li>Stop the <code>WinBoatGuestServer</code> service by right clicking and pressing "Stop"</li>
-                        <li>
-                            Download the new Guest Server from
-                            <a
-                                @click="openAnchorLink"
-                                href="https://github.com/TibixDev/winboat/releases"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                            >
-                                https://github.com/TibixDev/winboat/releases
-                            </a>
-                            , you should pick version <strong>{{ appVer }}</strong>
-                        </li>
-                        <li>Navigate to <code>C:\Program Files\WinBoat\server</code> and delete the contents</li>
-                        <li>Extract the freshly downloaded zip into the same folder</li>
-                        <li>
-                            Start the <code>WinBoatGuestServer</code> service by right clicking and pressing "Start"
-                        </li>
-                        <li>If you were using VNC, log out of Windows and close it</li>
-                        <li>Restart WinBoat</li>
-                    </ol>
-                    <p>We're sorry for the inconvenience. 😟</p>
-                </div>
-            </template>
-
-            <template v-else>
-                <h3 class="mt-2" v-if="winboat?.isUpdatingGuestServer.value">Updating Guest Server</h3>
-                <h3 class="mt-2" v-else>Guest Server update successful!</h3>
-                <p v-if="winboat?.isUpdatingGuestServer.value" class="max-w-[40vw]">
-                    The guest is currently running an outdated version of the WinBoat Guest Server. Please wait while we
-                    update it to the current version.
-                </p>
-                <p v-else class="max-w-[40vw]">
-                    The WinBoat Guest Server has been updated successfully! You can now close this dialog and continue
-                    using the application.
-                </p>
-            </template>
-            <footer v-if="!manualUpdateRequired">
-                <x-progressbar v-if="winboat?.isUpdatingGuestServer.value" class="my-4"></x-progressbar>
-                <x-button v-else id="close-button" @click="updateDialog!.close()" toggled>
-                    <x-label>Close</x-label>
-                </x-button>
-            </footer>
-        </dialog>
-
-        <!-- UI / SetupUI -->
+        <!-- Main Layout / SetupUI -->
         <div
-            v-if="!['SetupUI', 'Migration'].includes($route.name?.toString() || '')"
+            v-if="$route.name !== 'SetupUI'"
             class="flex flex-row h-[calc(100vh-2rem)]"
         >
             <x-nav class="flex flex-col flex-none gap-0.5 w-72 backdrop-blur-xl bg-gray-500/10 backdrop-contrast-90">
                 <div
-                    v-if="winboat?.rdpConnected.value"
+                    v-if="winboat.rdpConnected.value"
                     class="w-full bg-gradient-to-r from-indigo-500 via-indigo-400 to-blue-500 text-white !mt-0 py-1 shadow-md shadow-indigo-500/50 transition-all duration-300 hover:brightness-105 flex flex-row items-center justify-center gap-2"
                 >
                     <Icon class="size-5" icon="mdi:remote-desktop"></Icon>
                     <span class="font-semibold text-center"> RDP Session Active </span>
                 </div>
                 <div class="flex flex-row gap-4 items-center p-4">
-                    <img
-                        class="w-16 rounded-full"
-                        src="/img/pfp.svg"
-                        alt="Profile"
-                    />
+                    <img class="w-16 rounded-full" src="/img/pfp.svg" alt="Profile" />
                     <div>
-                        <x-label class="text-lg font-semibold">{{ os.userInfo().username }}</x-label>
-                        <x-label class="text-[0.8rem]">Local Account</x-label>
+                        <x-label class="text-lg font-semibold">{{ hostUsername }}</x-label>
+                        <x-label class="text-[0.8rem]">QEMU/KVM Host</x-label>
                     </div>
                 </div>
                 <RouterLink
                     v-for="route of routes.filter(
-                        (r: RouteRecordRaw) => !['SetupUI', 'Loading', 'Migration'].includes(String(r.name)),
+                        (r: RouteRecordRaw) => !['SetupUI', 'Loading'].includes(String(r.name)),
                     )"
                     :to="route.path"
                     :key="route.path"
@@ -128,7 +54,7 @@
                     </x-navitem>
                 </RouterLink>
                 <div class="flex flex-col justify-end items-center p-4 h-full">
-                    <p class="text-xs text-neutral-500">WinBoat Beta v{{ appVer }} {{ isDev ? "Dev" : "Prod" }}</p>
+                    <p class="text-xs text-neutral-500">WinBoat v{{ appVer }} {{ isDev ? "Dev" : "Prod" }}</p>
                 </div>
             </x-nav>
             <div class="px-5 flex-grow max-h-[calc(100vh-2rem)] overflow-y-auto py-4">
@@ -136,7 +62,7 @@
                     <Icon class="w-6 h-6 opacity-60" icon="icon-park-solid:toolkit"></Icon>
                     <h1 class="my-0 text-2xl font-semibold opacity-60">WinBoat</h1>
                     <Icon class="w-6 h-6" icon="bitcoin-icons:caret-right-filled"></Icon>
-                    <Icon class="w-6 h-6" :icon="useRoute().meta.icon as string"></Icon>
+                    <Icon class="w-6 h-6" :icon="(useRoute().meta.icon as string)"></Icon>
                     <h1 class="my-0 text-2xl font-semibold">
                         {{ useRoute().name }}
                     </h1>
@@ -156,95 +82,47 @@
 </template>
 
 <script setup lang="ts">
-import { RouteRecordRaw, RouterLink, useRoute, useRouter } from "vue-router";
+import { type RouteRecordRaw, RouterLink, useRoute, useRouter } from "vue-router";
 import { routes } from "./router";
 import { Icon } from "@iconify/vue";
-import { onMounted, ref, useTemplateRef, watch, reactive, computed } from "vue";
-import { isInstalled } from "./lib/install";
+import { computed, onMounted, ref } from "vue";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api } from "./lib/api";
 import { Winboat } from "./lib/winboat";
-import { openAnchorLink } from "./utils/openLink";
 import { WinboatConfig } from "./lib/config";
-import { USBManager } from "./lib/usbmanager";
-import { NOVNC_URL } from "./lib/constants";
-import { performAutoMigrations } from "./lib/migrate";
-const { BrowserWindow }: typeof import("@electron/remote") = require("@electron/remote");
-const os: typeof import("os") = require("node:os");
 
 const $router = useRouter();
 const $route = useRoute();
 const appVer = import.meta.env.VITE_APP_VERSION;
 const isDev = import.meta.env.DEV;
-let winboat: Winboat | null;
-let wbConfig: WinboatConfig | null;
+const hostUsername = ref("user");
+const winboat = Winboat.getInstance();
+const wbConfig = WinboatConfig.getInstance();
 
-let updateTimeout: NodeJS.Timeout | null = null;
-const manualUpdateRequired = ref(false);
-const MANUAL_UPDATE_TIMEOUT = 60000; // 60 seconds
-const updateDialog = useTemplateRef("updateDialog");
-
-const animationsDisabled = computed(() => wbConfig?.config.disableAnimations);
+const animationsDisabled = computed(() => wbConfig.config.disableAnimations);
 
 onMounted(async () => {
-    const winboatInstalled = await isInstalled();
-
-    if (winboatInstalled) {
-        wbConfig = reactive(WinboatConfig.getInstance()); // Instantiate singleton class
-        winboat = Winboat.getInstance(); // Instantiate singleton class
-        USBManager.getInstance(); // Instantiate singleton class
-
-        // Migrations
-        $router.push("/migration");
-        await performAutoMigrations();
-
-        // After migrations, go to home
+    hostUsername.value = await api.getHostUsername();
+    const installed = await api.isInstalled();
+    if (installed) {
+        await winboat.init();
         $router.push("/home");
     } else {
-        console.log("Not installed, redirecting to setup...");
         $router.push("/setup");
     }
-
-    // Watch for guest server updates and show dialog
-    watch(
-        () => winboat?.isUpdatingGuestServer.value,
-        isUpdating => {
-            if (isUpdating === true) {
-                updateDialog.value!.showModal();
-                // Prepare the timeout to show manual update required after 45 seconds
-                updateTimeout = setTimeout(() => {
-                    manualUpdateRequired.value = true;
-                }, MANUAL_UPDATE_TIMEOUT);
-            } else {
-                // Clear the timeout if the update finished before the timeout
-                if (updateTimeout) {
-                    clearTimeout(updateTimeout);
-                    updateTimeout = null;
-                }
-                manualUpdateRequired.value = false;
-            }
-        },
-    );
 });
 
-function handleMinimize() {
-    console.log("Minimize");
-    window.electronAPI.minimizeWindow();
-}
-
-function handleTitleBarEvent(e: CustomEvent) {
-    console.log("TitleBarEvt", e);
+async function handleTitleBarEvent(e: CustomEvent) {
+    const win = getCurrentWindow();
     switch (e.detail) {
         case "close":
-            BrowserWindow.getFocusedWindow()!.close();
+            await win.close();
             break;
         case "maximize":
-            if (BrowserWindow.getFocusedWindow()!.isMaximized()) {
-                BrowserWindow.getFocusedWindow()!.unmaximize();
-            } else {
-                BrowserWindow.getFocusedWindow()!.maximize();
-            }
+            await win.toggleMaximize();
             break;
         case "minimize":
-            BrowserWindow.getFocusedWindow()!.minimize();
+            await win.minimize();
             break;
     }
 }
@@ -277,54 +155,16 @@ dialog::backdrop {
     transition: all 0.2s ease;
 }
 
-.fade-enter-from {
-    opacity: 0;
-}
-
+.fade-enter-from,
 .fade-leave-to {
     opacity: 0;
 }
 
-/* Stripes for the top of the window to indicate experimental features enabled */
-.experimental-stripes {
-    background: repeating-linear-gradient(
-        45deg,
-        #ffffff00,
-        #ffffff00 25px,
-        rgb(129 140 248) 25px,
-        rgb(129 140 248) 50px
-    );
-    -webkit-mask-image: -webkit-gradient(linear, left 0%, left bottom, from(rgba(0, 0, 0, 1)), to(rgba(0, 0, 0, 0)));
-}
-
-/* Disable all animations when the setting is enabled */
-body.disable-animations,
-body.disable-animations *,
-body.disable-animations *::before,
-body.disable-animations *::after {
+.disable-animations,
+.disable-animations *,
+.disable-animations *::before,
+.disable-animations *::after {
     animation: none !important;
     transition: none !important;
-}
-
-/* Specifically disable Vue transition components */
-body.disable-animations .fade-enter-active,
-body.disable-animations .fade-leave-active,
-body.disable-animations .devices-move,
-body.disable-animations .devices-enter-active,
-body.disable-animations .devices-leave-active,
-body.disable-animations .menu-move,
-body.disable-animations .menu-enter-active,
-body.disable-animations .menu-leave-active,
-body.disable-animations .apps-move,
-body.disable-animations .apps-enter-active,
-body.disable-animations .apps-leave-active,
-body.disable-animations .bounce-enter-active,
-body.disable-animations .bounce-leave-active,
-body.disable-animations .bouncedown-enter-active,
-body.disable-animations .bouncedown-leave-active,
-body.disable-animations .bounce-in,
-body.disable-animations .bouncedown-in {
-    transition: none !important;
-    animation: none !important;
 }
 </style>

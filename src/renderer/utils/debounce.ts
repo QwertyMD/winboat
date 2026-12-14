@@ -1,5 +1,5 @@
 export function debounce(func: Function, timeout = 300): Function {
-    let timer: NodeJS.Timeout;
+    let timer: ReturnType<typeof setTimeout>;
     return (...args: any[]) => {
         clearTimeout(timer);
         timer = setTimeout(() => {

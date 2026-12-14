@@ -1,154 +1,136 @@
-<div align="left">
-  <table>
-    <tr>
-      <td>
-        <img src="icons/winboat_logo.svg" alt="WinBoat Logo" width="150">
-      </td>
-      <td>
-        <h1 style="color: #7C86FF; margin: 0; font-size: 32px;">WinBoat</h1>
-        <p style="color: oklch(90% 0 0); font-size: 14px; margin: 5px 0;">Windows for Penguins.<br>
-        Run Windows apps on 🐧 Linux with ✨ seamless integration</p>
-      </td>
-    </tr>
-  </table>
-</div>
+# WinBoat Setup Guide (Linux + NVIDIA Laptop VFIO)
 
-## Screenshots
+WinBoat runs Windows natively via **QEMU/KVM** (OVMF UEFI + TPM 2.0) and **FreeRDP 3**, with **NVIDIA GPU passthrough** via `supergfxctl`.
 
-<div align="center">
-  <img src="gh_assets/features/feat_dash.png" alt="WinBoat Dashboard" width="45%">
-  <img src="gh_assets/features/feat_apps.png" alt="WinBoat Apps" width="45%">
-  <img src="gh_assets/features/feat_native.png" alt="Native Windows" width="45%">
-</div>
+---
 
-## ⚠️ Work in Progress ⚠️
+## Step 1: BIOS & Kernel IOMMU (One-Time)
 
-WinBoat is currently in beta, so expect to occasionally run into hiccups and bugs. You should be comfortable with some level of troubleshooting if you decide to try it, however we encourage you to give it a shot anyway.
+1. In your laptop BIOS/UEFI, make sure these are **Enabled**:
+   - **Virtualization** (`Intel VT-x` / `AMD-V`)
+   - **IOMMU** (`Intel VT-d` / `AMD-Vi`)
+   - **Graphics Mode**: set to **Hybrid / Switchable** (do **not** set to dGPU-only)
+2. Boot Linux and check if IOMMU is active:
+   ```bash
+   ls /sys/kernel/iommu_groups
+   ```
+   - If it prints numbers (`0 1 2 ...`), IOMMU is already active. Move to Step 2.
+   - If it is empty or missing, add `intel_iommu=on iommu=pt` (Intel) or `amd_iommu=on iommu=pt` (AMD) to your bootloader kernel parameters, regenerate your bootloader config, and reboot.
 
-## Features
+---
 
-- **🎨 Elegant Interface**: Sleek and intuitive interface that seamlessly integrates Windows into your Linux desktop environment, making it feel like a native experience
-- **📦 Automated Installs**: Simple installation process through our interface - pick your preferences & specs and let us handle the rest
-- **🚀 Run Any App**: If it runs on Windows, it can run on WinBoat. Enjoy the full range of Windows applications as native OS-level windows in your Linux environment
-- **🖥️ Full Windows Desktop**: Access the complete Windows desktop experience when you need it, or run individual apps seamlessly integrated into your Linux workflow
-- **📁 Filesystem Integration**: Your home directory is mounted in Windows, allowing easy file sharing between the two systems without any hassle
-- **✨ And many more**: Smartcard passthrough, resource monitoring, and more features being added regularly
+## Step 2: Install WinBoat + Runtime Packages + VFIO Rules
 
-## How Does It Work?
+Run the precompiled binary installer (no Rust/Node/compilation required):
 
-WinBoat is an Electron app which allows you to run Windows apps on Linux using a containerized approach. Windows runs as a VM inside a Docker/Podman container, we communicate with it using the [WinBoat Guest Server](https://github.com/TibixDev/winboat/tree/main/guest_server) to retrieve data we need from Windows. For compositing applications as native OS-level windows, we use FreeRDP together with Windows's RemoteApp protocol.
+```bash
+curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/install.sh | bash -s -- --deps --nvidia
+```
 
-## Prerequisites
+What this does automatically:
+- Downloads the precompiled `winboat` binary to `~/.local/share/winboat` and links `~/.local/bin/winboat`
+- Installs desktop icon + app launcher entry
+- (`--deps` on Arch/CachyOS) Installs `webkit2gtk-4.1`, `gtk3`, `libsoup3`, `qemu-desktop`, `edk2-ovmf`, `swtpm`, `freerdp`, `pciutils`, `usbutils`, and adds you to the `kvm` group
+- (`--nvidia`) Creates `/etc/udev/rules.d/99-winboat-vfio.rules`, `/etc/security/limits.d/99-winboat-memlock.conf`, and `/etc/supergfxd.conf` (if missing)
 
-Before running WinBoat, ensure your system meets the following requirements:
+Optional runtime tools:
+```bash
+sudo pacman -S --needed samba tigervnc
+```
+- `samba`: needed if you enable Shared Folder in WinBoat
+- `tigervnc`: gives you a local VNC viewer (`vncviewer`) for the **Open VNC Console** button
 
-- **RAM**: At least 4 GB of RAM
-- **CPU**: At least 2 CPU threads
-- **Storage**: At least 32 GB free space on the drive your selected install folder corresponds to
-- **Virtualization**: KVM enabled in BIOS/UEFI
-    - [How to enable virtualization](https://duckduckgo.com/?t=h_&q=how+to+enable+virtualization+in+%3Cmotherboard+brand%3E+bios&ia=web)
-- **In case of Docker:**
-  - **Docker**: Required for containerization
-      - [Installation Guide](https://docs.docker.com/engine/install/)
-      - **⚠️ NOTE:** Docker Desktop is **not** supported, you will run into issues if you use it
-  - **Docker Compose v2**: Required for compatibility with docker-compose.yml files
-      - [Installation Guide](https://docs.docker.com/compose/install/#plugin-linux-only)
-  - **Docker User Group**: Add your user to the `docker` group
-      - [Setup Instructions](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user)
-- **In case of Podman:**
-  - **Podman**: Required for containerization
-      - [Installation Guide](https://podman.io/docs/installation#installing-on-linux)
-      - On Debian/Ubuntu and forks, the Podman version installed with `apt install` could be too old. Make sure you have **Version 4.x.x** or higher to ensure the installation completes successfully.
-  - **Podman Compose**: Required for compatibility with podman-compose.yml files
-      - [Installation Guide](https://github.com/containers/podman-compose?tab=readme-ov-file#installation)
-- **FreeRDP**: Required for remote desktop connection (Please make sure you have **Version 3.x.x** with sound support included)
-    - [Installation Guide](https://github.com/FreeRDP/FreeRDP/wiki/PreBuilds)
-- [OPTIONAL] **Kernel Modules**: The `iptables` / `nftables` kernel modules can be loaded for better network performance, but this is not obligatory in newer versions of WinBoat
-    - [Module loading instructions](https://rentry.org/rmfq2e5e)
+If `winboat` is not found in your terminal, add `~/.local/bin` to your `PATH`:
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
 
-## Downloading
+*(Binary-only install without `--deps` / `--nvidia`: `curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/install.sh | bash`)*
 
-You can download the latest Linux builds under the [Releases](https://github.com/TibixDev/winboat/releases) tab. We currently offer four variants:
+---
 
-- **AppImage:** A popular & portable app format which should run fine on most distributions
-- **Unpacked:** The raw unpacked files, simply run the executable (`linux-unpacked/winboat`)
-- **.deb:** The intended format for Debian based distributions
-- **.rpm:** The intended format for Fedora based distributions
-- **Nix (Nixpkgs)**
-    1. Add the winboat package to your config (ensure using nixpkgs-unstable)
-    using `environment.systemPackages = [pkgs.winboat];` or `home.packages = [pkgs.winboat];` if using home manager.
-    2. Add the following lines to your nix configuration
-    ```nix
-    virtualisation.docker.enable = true;
-    users.users.{yourUser}.extraGroups = ["docker"];
-    ```
-## Known Issues About Container Runtimes
+## Step 3: Install & Enable `supergfxctl`
 
-- Docker Desktop is **unsupported** for now
-- USB passthrough via Podman is currently **unsupported**
+1. Install `supergfxctl` (Arch/CachyOS AUR):
+   ```bash
+   paru -S supergfxctl
+   ```
+   *(or `yay -S supergfxctl`)*
+2. Check `/etc/supergfxd.conf`. On **Lenovo / non-ASUS** laptops, ensure `"vfio_enable": true` and `"hotplug_type": "Std"` (on ASUS laptops use `"hotplug_type": "Asus"`):
+   ```json
+   {
+     "mode": "Hybrid",
+     "vfio_enable": true,
+     "vfio_save": true,
+     "always_reboot": false,
+     "no_logind": false,
+     "logout_timeout_s": 180,
+     "hotplug_type": "Std"
+   }
+   ```
+3. Enable and start the daemon:
+   ```bash
+   sudo systemctl enable --now supergfxd
+   ```
 
-## Building WinBoat
+---
 
-- For building you need to have Bun and Go installed on your system
-- Clone the repo (`git clone https://github.com/TibixDev/WinBoat`)
-- Install the dependencies (`bun i`)
-- Build the app and the guest server using `bun run build:linux-gs`
-- You can now find the built app under `dist` with an AppImage and an Unpacked variant
+## Step 4: Switch to `Integrated` Mode & Re-Login (One-Time)
 
-## Running WinBoat in development mode
+1. Run:
+   ```bash
+   supergfxctl -m Integrated
+   ```
+2. **Log out of your desktop session and log back in** (or reboot once). This releases the NVIDIA card from the host compositor and activates your `kvm` group + unlimited `memlock`.
+3. Verify all three checks pass:
+   ```bash
+   supergfxctl -g   # should print: Integrated
+   ulimit -l        # should print: unlimited
+   groups           # should include: kvm
+   ```
 
-- Make sure you meet the [prerequisites](#prerequisites)
-- Additionally, for development you need to have Bun and Go installed on your system
-- Clone the repo (`git clone https://github.com/TibixDev/WinBoat`)
-- Install the dependencies (`bun i`)
-- Build the guest server (`bun run build:gs`)
-- Run the app (`bun run dev`)
+From now on, WinBoat switches `Integrated` <-> `Vfio` automatically when starting/stopping the VM — **no logout or reboot needed**.
 
-## Contributing
+---
 
-Contributions are welcome! Whether it's bug fixes, feature improvements, or documentation updates, we appreciate your help making WinBoat better.
+## Step 5: Create Your Windows VM
 
-**Please note**: We maintain a focus on technical contributions only. Pull requests containing political/sexual content, or other sensitive/controversial topics will not be accepted. Let's keep things focused on making great software! 🚀
+1. Launch **WinBoat** from your app menu or run `winboat`.
+2. Complete the setup wizard:
+   - Pick your **Windows 11 ISO** (and optional **VirtIO driver ISO** for faster disk/network).
+   - Choose install folder, username, password, CPU cores, RAM, and disk size.
+3. Click **Install** and wait for **Guest API - Online**. You can click **Open VNC Console** anytime to watch Windows setup.
 
-Feel free to:
+---
 
-- Report bugs and issues
-- Submit feature requests
-- Contribute code improvements
-- Help with documentation
-- Share feedback and suggestions
+## Step 6: Enable NVIDIA GPU Passthrough
 
-Check out our issues page to get started, or feel free to open a new issue if you've found something that needs attention.
+1. Open WinBoat -> **Configuration** -> **GPU Passthrough (NVIDIA VFIO + supergfxctl)**:
+   - Turn ON **Enable GPU Passthrough** (your RTX dGPU should already be selected).
+   - Keep ON: **Auto-Switch to VFIO on VM Start**, **Hide KVM / Spoof Hyper-V Vendor ID**, and **Inject ACPI Battery SSDT**.
+   - Keep OFF for now: **Disable Virtual VGA When GPU Active**.
+   - Click **Save Config**, then **Start** / **Restart** the VM on **Home**.
+2. Inside Windows (via **Windows Desktop** or VNC Console), install the official **NVIDIA GeForce driver** for your laptop GPU and reboot the VM.
+3. Hardware-accelerated RDP (`bEnumerateHWBeforeSW`, `AVCHardwareEncodePreferred`, `AVC444ModePreferred`) is already pre-configured. Verify GPU usage inside Windows via **Task Manager -> Performance -> GPU**.
+4. **If NVIDIA driver shows Error 43 or no display head**:
+   - For headless mobile GPUs that require an active monitor head, install a Windows Virtual Display Driver (`Virtual-Display-Driver` or `IddSampleDriver`) inside the guest.
+   - If Error 43 persists, enable **Hide CPUID Hypervisor Bit** in WinBoat GPU settings (or attach a dumped vBIOS `.rom`).
 
-## License
+---
 
-WinBoat is licensed under the [MIT](https://github.com/TibixDev/winboat/blob/main/LICENSE) license
+## Uninstall (Complete Cleanup)
 
-## Inspiration / Alternatives
+Removes WinBoat, binary, desktop entry, icons, configs, caches, logs, and your Windows VM:
 
-These past few years some cool projects have surfaced with similar concepts, some of which we've also taken inspirations from.\
-They're awesome and you should check them out:
+```bash
+curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/uninstall.sh | bash
+```
 
-- [WinApps](https://github.com/winapps-org/winapps)
-- [Cassowary](https://github.com/casualsnek/cassowary)
-- [dockur/windows](https://github.com/dockur/windows) (🌟 Also used in WinBoat)
-
-## Socials & Contact
-
-- [![Website](https://img.shields.io/badge/Website-winboat.app-blue?style=flat&logo=googlechrome&logoColor=white)](https://www.winboat.app/)
-- [![Twitter](https://img.shields.io/badge/Twitter-@winboat__app-1DA1F2?style=flat&logo=x&logoColor=white)](https://x.com/winboat_app)
-- [![Mastodon](https://img.shields.io/badge/Mastodon-@winboat-6364FF?style=flat&logo=mastodon&logoColor=white)](https://fosstodon.org/@winboat)
-- [![Bluesky](https://img.shields.io/badge/Bluesky-winboat.app-00A8E8?style=flat&logo=bluesky&logoColor=white)](http://bsky.app/profile/winboat.app)
-- [![Discord](https://img.shields.io/badge/Discord-Join_Community-5865F2?style=flat&logo=discord&logoColor=white)](http://discord.gg/MEwmpWm4tN)
-- [![Email](https://img.shields.io/badge/Email-staff@winboat.app-D14836?style=flat&logo=gmail&logoColor=white)](mailto:staff@winboat.app)
-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/TibixDev/winboat)
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=winboat-org%2Fwinboat&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=winboat-org/winboat&type=date&theme=dark&legend=top-left&sealed_token=bMIy5NDp7D4DUsG7zQUN_tW3YCQ1pcix4e57mGEWIyinzijqfFnulFEG28I9kiBgtj7vcLKPjXCDrXwrmLxgTSWosjR3x7v9spNBc04CeYHspXMlmgnsQe9CV6YWtv33fUPY3F5AM_Y1k5z4tqh7Y9W6Z-4ysZOs7yKiWJIBzVYPXulAv_TrnMyAgQtQ" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=winboat-org/winboat&type=date&legend=top-left&sealed_token=bMIy5NDp7D4DUsG7zQUN_tW3YCQ1pcix4e57mGEWIyinzijqfFnulFEG28I9kiBgtj7vcLKPjXCDrXwrmLxgTSWosjR3x7v9spNBc04CeYHspXMlmgnsQe9CV6YWtv33fUPY3F5AM_Y1k5z4tqh7Y9W6Z-4ysZOs7yKiWJIBzVYPXulAv_TrnMyAgQtQ" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=winboat-org/winboat&type=date&legend=top-left&sealed_token=bMIy5NDp7D4DUsG7zQUN_tW3YCQ1pcix4e57mGEWIyinzijqfFnulFEG28I9kiBgtj7vcLKPjXCDrXwrmLxgTSWosjR3x7v9spNBc04CeYHspXMlmgnsQe9CV6YWtv33fUPY3F5AM_Y1k5z4tqh7Y9W6Z-4ysZOs7yKiWJIBzVYPXulAv_TrnMyAgQtQ" />
- </picture>
-</a>
+- Keep your Windows VM disk while removing everything else:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/uninstall.sh | bash -s -- --keep-vm
+  ```
+- Also remove system `/etc` VFIO/memlock rules:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/uninstall.sh | bash -s -- --purge-system
+  ```
