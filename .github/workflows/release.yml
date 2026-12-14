@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: guest_server/go.mod
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -52,9 +52,19 @@ jobs:
       - name: Build and package release archive
         run: bash package-release.sh
 
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
           files: |
             dist-release/winboat-linux-*.tar.gz
             dist-release/winboat-linux-*.tar.gz.sha256
