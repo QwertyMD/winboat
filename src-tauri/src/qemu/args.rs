@@ -124,7 +124,7 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
                     "-drive".to_string(),
                     format!("file={win_iso},media=cdrom,if=none,id=cdwin"),
                     "-device".to_string(),
-                    "ide-cd,drive=cdwin,bootindex=2".to_string(),
+                    "ide-cd,drive=cdwin,bus=ide.0,bootindex=2".to_string(),
                 ]);
             }
         }
@@ -133,7 +133,7 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
                 "-drive".to_string(),
                 format!("file={oem_iso},media=cdrom,if=none,id=cdoem"),
                 "-device".to_string(),
-                "ide-cd,drive=cdoem".to_string(),
+                "ide-cd,drive=cdoem,bus=ide.1".to_string(),
             ]);
         }
         if let Some(ref virtio_iso) = vm.virtio_iso_path {
@@ -142,7 +142,7 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
                     "-drive".to_string(),
                     format!("file={virtio_iso},media=cdrom,if=none,id=cdvirtio"),
                     "-device".to_string(),
-                    "ide-cd,drive=cdvirtio".to_string(),
+                    "ide-cd,drive=cdvirtio,bus=ide.2".to_string(),
                 ]);
             }
         }
@@ -364,5 +364,29 @@ mod tests {
         let joined = args.join(" ");
         assert!(joined.contains("ich9-ahci"));
         assert!(joined.contains("e1000e,netdev=net0"));
+    }
+
+    #[test]
+    fn assigns_distinct_ide_buses_to_install_cdroms() {
+        let mut cfg = AppConfig::default();
+        cfg.vm.disk_path = "/tmp/win.qcow2".to_string();
+        cfg.vm.windows_iso_path = Some("/tmp/win11.iso".to_string());
+        cfg.vm.virtio_iso_path = Some("/tmp/virtio.iso".to_string());
+        let spec = QemuLaunchSpec {
+            config: cfg,
+            ovmf_code_path: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".to_string(),
+            ovmf_vars_path: "/tmp/OVMF_VARS.fd".to_string(),
+            swtpm_sock_path: None,
+            qmp_sock_path: "/tmp/qmp.sock".to_string(),
+            oem_iso_path: Some("/tmp/oem.iso".to_string()),
+            install_mode: true,
+            vfio_gpu: None,
+            acpi_table_path: None,
+        };
+        let args = build_qemu_args(&spec).unwrap();
+        let joined = args.join(" ");
+        assert!(joined.contains("ide-cd,drive=cdwin,bus=ide.0,bootindex=2"));
+        assert!(joined.contains("ide-cd,drive=cdoem,bus=ide.1"));
+        assert!(joined.contains("ide-cd,drive=cdvirtio,bus=ide.2"));
     }
 }
