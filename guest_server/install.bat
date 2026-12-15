@@ -47,3 +47,10 @@ net start TermService >nul 2>&1
 
 :: Startup Tasks
 schtasks /create /tn "TimeSyncTask" /sc ONSTART /RL HIGHEST /tr "\"%WB_DIR%\server\scripts\time-sync.bat\"" /RU SYSTEM
+
+:: Allow QEMU user-net SMB guest share (\\10.0.2.4\qemu) on Windows 11 24H2+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Set-SmbClientConfiguration -EnableInsecureGuestLogons $true -RequireSecuritySignature $false -Force" >nul 2>&1
+
+:: Auto-map Shared Folder (\\10.0.2.4\qemu -> Z:) at user logon when reachable
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v WinBoatMapShare /t REG_SZ /d "powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%WB_DIR%\server\scripts\map-share.ps1\"" /f
+powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%WB_DIR%\server\scripts\map-share.ps1" >nul 2>&1

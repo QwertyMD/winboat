@@ -264,6 +264,7 @@ const specs = ref<HostSpecs>({
     freeRdp3Installed: false,
     freeRdpCommand: null,
     supergfxctlInstalled: false,
+    virtioIsoPath: null,
 });
 
 const installFolder = ref("");
@@ -277,7 +278,7 @@ const username = ref("winboat");
 const password = ref("");
 const confirmPassword = ref("");
 const cpuCores = ref(4);
-const ramGb = ref(RECOMMENDED_VM_RAM_GB);
+const ramGb = ref(8);
 const diskSpaceGb = ref(64);
 const folderSharing = ref(false);
 const sharedFolderPath = ref("");
@@ -340,8 +341,13 @@ onMounted(async () => {
     installFolder.value = `/home/${user}/winboat`;
     sharedFolderPath.value = `/home/${user}`;
     await refreshPrereqs();
-    cpuCores.value = Math.min(cpuCores.value, Math.max(2, specs.value.cpuCores));
-    ramGb.value = Math.min(ramGb.value, Math.max(MIN_VM_RAM_GB, Math.floor(specs.value.ramGb)));
+    const defaultCores = Math.max(4, Math.floor(specs.value.cpuCores / 2));
+    cpuCores.value = Math.min(defaultCores, Math.max(2, specs.value.cpuCores));
+    const defaultRam = Math.max(RECOMMENDED_VM_RAM_GB, Math.min(8, Math.floor(specs.value.ramGb / 2)));
+    ramGb.value = Math.min(defaultRam, Math.max(MIN_VM_RAM_GB, Math.floor(specs.value.ramGb)));
+    if (!virtioIsoPath.value && specs.value.virtioIsoPath) {
+        virtioIsoPath.value = specs.value.virtioIsoPath;
+    }
     prereqTimer = window.setInterval(() => {
         if (currentStep.value.id === "PREREQUISITES") {
             void refreshPrereqs();

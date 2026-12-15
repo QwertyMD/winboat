@@ -30,15 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/install.sh | 
 What this does automatically:
 - Downloads the precompiled `winboat` binary to `~/.local/share/winboat` and links `~/.local/bin/winboat`
 - Installs desktop icon + app launcher entry
-- (`--deps` on Arch/CachyOS) Installs `webkit2gtk-4.1`, `gtk3`, `libsoup3`, `qemu-desktop`, `edk2-ovmf`, `swtpm`, `freerdp`, `pciutils`, `usbutils`, and adds you to the `kvm` group
-- (`--nvidia`) Creates `/etc/udev/rules.d/99-winboat-vfio.rules`, `/etc/security/limits.d/99-winboat-memlock.conf`, and `/etc/supergfxd.conf` (if missing)
-
-Optional runtime tools:
-```bash
-sudo pacman -S --needed samba tigervnc
-```
-- `samba`: needed if you enable Shared Folder in WinBoat
-- `tigervnc`: gives you a local VNC viewer (`vncviewer`) for the **Open VNC Console** button
+- (`--deps` on Arch/CachyOS) Installs `webkit2gtk-4.1`, `gtk3`, `libsoup3`, `qemu-desktop`, `edk2-ovmf`, `swtpm`, `freerdp`, `pciutils`, `usbutils`, `samba`, `tigervnc`, and adds you to the `kvm` group
+- (`--nvidia`) Creates `/etc/udev/rules.d/99-winboat-vfio.rules`, `/etc/security/limits.d/99-winboat-memlock.conf`, `/etc/modprobe.d/99-winboat-vfio-softdep.conf` (`softdep snd_hda_intel pre: vfio-pci`), disables `nvidia-persistenced` / `nvidia-powerd`, and writes `/etc/supergfxd.conf` (`"mode": "Vfio"`, `"hotplug_type": "None"`) if missing
 
 If `winboat` is not found in your terminal, add `~/.local/bin` to your `PATH`:
 ```bash
@@ -56,40 +49,36 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
    paru -S supergfxctl
    ```
    *(or `yay -S supergfxctl`)*
-2. Check `/etc/supergfxd.conf`. On **Lenovo / non-ASUS** laptops, ensure `"vfio_enable": true` and `"hotplug_type": "Std"` (on ASUS laptops use `"hotplug_type": "Asus"`):
+2. Check `/etc/supergfxd.conf` (stop `supergfxd` before editing so it does not overwrite it). For **boot-time VFIO** without Wayland hotplug black screens or PCIe slot power bouncing, use `"mode": "Vfio"`, `"vfio_enable": true`, and `"hotplug_type": "None"`:
    ```json
    {
-     "mode": "Hybrid",
+     "mode": "Vfio",
      "vfio_enable": true,
      "vfio_save": true,
      "always_reboot": false,
      "no_logind": false,
      "logout_timeout_s": 180,
-     "hotplug_type": "Std"
+     "hotplug_type": "None"
    }
    ```
-3. Enable and start the daemon:
+3. Enable `supergfxd` and reboot:
    ```bash
-   sudo systemctl enable --now supergfxd
+   sudo systemctl enable supergfxd
+   sudo reboot
    ```
 
 ---
 
-## Step 4: Switch to `Integrated` Mode & Re-Login (One-Time)
+## Step 4: Verify Boot-Time VFIO Readiness
 
-1. Run:
-   ```bash
-   supergfxctl -m Integrated
-   ```
-2. **Log out of your desktop session and log back in** (or reboot once). This releases the NVIDIA card from the host compositor and activates your `kvm` group + unlimited `memlock`.
-3. Verify all three checks pass:
-   ```bash
-   supergfxctl -g   # should print: Integrated
-   ulimit -l        # should print: unlimited
-   groups           # should include: kvm
-   ```
+After rebooting, verify the GPU is bound to `vfio-pci` and your user has `kvm` + `unlimited` memlock:
+```bash
+lspci -nnk -s 01:00       # both .0 and .1 should show: Kernel driver in use: vfio-pci
+ulimit -l                 # should print: unlimited
+groups                    # should include: kvm
+```
 
-From now on, WinBoat switches `Integrated` <-> `Vfio` automatically when starting/stopping the VM — **no logout or reboot needed**.
+When you later want NVIDIA back on Linux, run `supergfxctl -m Hybrid` and reboot (and `supergfxctl -m Vfio` + reboot to return to passthrough).
 
 ---
 
@@ -105,13 +94,13 @@ From now on, WinBoat switches `Integrated` <-> `Vfio` automatically when startin
 
 ## Step 6: Enable NVIDIA GPU Passthrough
 
-1. Open WinBoat -> **Configuration** -> **GPU Passthrough (NVIDIA VFIO + supergfxctl)**:
+1. If your host VFIO group is already ready when Windows install finishes, WinBoat auto-enables **Enable GPU Passthrough** and selects your dGPU (`Auto-Switch to VFIO on VM Start` stays OFF by default for boot-time VFIO). Otherwise open WinBoat -> **Configuration** -> **GPU Passthrough (NVIDIA VFIO + supergfxctl)**:
    - Turn ON **Enable GPU Passthrough** (your RTX dGPU should already be selected).
-   - Keep ON: **Auto-Switch to VFIO on VM Start**, **Hide KVM / Spoof Hyper-V Vendor ID**, and **Inject ACPI Battery SSDT**.
-   - Keep OFF for now: **Disable Virtual VGA When GPU Active**.
+   - Keep ON: **Hide KVM / Spoof Hyper-V Vendor ID** and **Inject ACPI Battery SSDT**.
+   - Keep OFF for boot-time VFIO: **Auto-Switch to VFIO on VM Start**, **Restore Integrated Mode on VM Stop**, and **Disable Virtual VGA When GPU Active** (until verified).
    - Click **Save Config**, then **Start** / **Restart** the VM on **Home**.
 2. Inside Windows (via **Windows Desktop** or VNC Console), install the official **NVIDIA GeForce driver** for your laptop GPU and reboot the VM.
-3. Hardware-accelerated RDP (`bEnumerateHWBeforeSW`, `AVCHardwareEncodePreferred`, `AVC444ModePreferred`) is already pre-configured. Verify GPU usage inside Windows via **Task Manager -> Performance -> GPU**.
+3. Hardware-accelerated RDP (`bEnumerateHWBeforeSW`, `AVCHardwareEncodePreferred`, `AVC444ModePreferred`), zero-lag QEMU audio (`/audio-mode:1` via `ich9-intel-hda`), and Windows 11 24H2 SMB guest access (`\\10.0.2.4\qemu` auto-mapped to `Z:`) are pre-configured. Verify GPU usage inside Windows via **Task Manager -> Performance -> GPU**, and enable **Hardware encoding / decoding** inside video editors (such as CapCut -> Settings -> Performance).
 4. **If NVIDIA driver shows Error 43 or no display head**:
    - For headless mobile GPUs that require an active monitor head, install a Windows Virtual Display Driver (`Virtual-Display-Driver` or `IddSampleDriver`) inside the guest.
    - If Error 43 persists, enable **Hide CPUID Hypervisor Bit** in WinBoat GPU settings (or attach a dumped vBIOS `.rom`).

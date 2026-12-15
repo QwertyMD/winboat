@@ -5,7 +5,7 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-use crate::constants::{config_path, lock_path, winboat_dir, RECOMMENDED_VM_RAM_GB};
+use crate::constants::{config_path, lock_path, winboat_dir};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -95,7 +95,7 @@ impl Default for VmConfig {
             windows_version: "11".to_string(),
             windows_language: "English".to_string(),
             cpu_cores: 4,
-            ram_gb: RECOMMENDED_VM_RAM_GB,
+            ram_gb: 8,
             disk_space_gb: 64,
             username: "winboat".to_string(),
             password: String::new(),
@@ -140,7 +140,7 @@ impl Default for GpuConfig {
             pci_bdf: None,
             include_group_members: true,
             use_supergfxctl: true,
-            auto_switch_to_vfio: true,
+            auto_switch_to_vfio: false,
             restore_integrated_on_stop: false,
             hide_kvm: true,
             hide_hypervisor_bit: false,

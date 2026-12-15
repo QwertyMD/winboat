@@ -34,8 +34,8 @@ Installs the precompiled WinBoat Linux binary release (no compilation required).
 Options:
   --version <tag>   Release tag to install (default: latest)
   --tarball <path>  Install from a local winboat-linux-*.tar.gz archive
-  --deps            Install Arch/CachyOS runtime packages via pacman
-  --nvidia          Configure VFIO udev rules, memlock limits, and /etc/supergfxd.conf
+  --deps            Install Arch/CachyOS runtime packages via pacman (includes samba & tigervnc)
+  --nvidia          Configure VFIO udev/memlock/modprobe softdep rules, disable conflicting NVIDIA daemons, and write /etc/supergfxd.conf
   -h, --help        Show this help message
 EOF
             exit 0
@@ -67,7 +67,7 @@ if $INSTALL_DEPS; then
         sudo pacman -S --needed \
             webkit2gtk-4.1 gtk3 libsoup3 \
             qemu-desktop edk2-ovmf swtpm freerdp \
-            pciutils usbutils
+            pciutils usbutils samba tigervnc
         if getent group kvm >/dev/null 2>&1 && ! id -nG "$USER" | grep -qw kvm; then
             echo "==> Adding $USER to kvm group..."
             sudo usermod -aG kvm "$USER"
@@ -88,6 +88,9 @@ EOF
 * soft memlock unlimited
 * hard memlock unlimited
 EOF
+    sudo tee /etc/modprobe.d/99-winboat-vfio-softdep.conf >/dev/null <<'EOF'
+softdep snd_hda_intel pre: vfio-pci
+EOF
     sudo udevadm control --reload-rules || true
     sudo udevadm trigger || true
 
@@ -96,24 +99,29 @@ EOF
         sudo usermod -aG kvm "$USER"
     fi
 
+    if command -v systemctl >/dev/null 2>&1; then
+        sudo systemctl disable --now nvidia-persistenced nvidia-powerd 2>/dev/null || true
+    fi
+
     if [[ ! -f /etc/supergfxd.conf ]]; then
-        echo "==> Writing /etc/supergfxd.conf (vfio_enable=true, hotplug_type=Std)..."
+        echo "==> Writing /etc/supergfxd.conf (mode=Vfio, vfio_enable=true, hotplug_type=None)..."
         sudo tee /etc/supergfxd.conf >/dev/null <<'EOF'
 {
-  "mode": "Hybrid",
+  "mode": "Vfio",
   "vfio_enable": true,
   "vfio_save": true,
   "always_reboot": false,
   "no_logind": false,
   "logout_timeout_s": 180,
-  "hotplug_type": "Std"
+  "hotplug_type": "None"
 }
 EOF
         if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q supergfxd; then
-            sudo systemctl restart supergfxd || true
+            sudo systemctl enable supergfxd || true
         fi
+        echo "==> Reboot to bind the NVIDIA GPU to vfio-pci cleanly."
     else
-        echo "==> /etc/supergfxd.conf already exists (not overwriting). Ensure \"vfio_enable\": true and \"hotplug_type\": \"Std\" (non-ASUS)."
+        echo "==> /etc/supergfxd.conf already exists (not overwriting). Stop supergfxd before editing and ensure \"mode\": \"Vfio\", \"vfio_enable\": true, and \"hotplug_type\": \"None\"."
     fi
 fi
 

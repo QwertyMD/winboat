@@ -32,3 +32,15 @@ Windows Registry Editor Version 5.00
 
 ; Disable "Do you want your PC to be discoverable" prompt after each host system reboot
 [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff]
+
+; Allow insecure guest SMB logons for QEMU user-net Shared Folder (\\10.0.2.4\qemu) on Windows 11 24H2+
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters]
+"AllowInsecureGuestAuth"=dword:00000001
+"RequireSecuritySignature"=dword:00000000
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation]
+"AllowInsecureGuestAuth"=dword:00000001
+
+; Share mapped network drives (e.g. Z:) between elevated and normal Explorer tokens
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System]
+"EnableLinkedConnections"=dword:00000001

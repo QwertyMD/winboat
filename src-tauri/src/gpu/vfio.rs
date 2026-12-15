@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::CString;
 use std::fs::{self, OpenOptions};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -49,6 +51,21 @@ pub fn raise_memlock_to_hard_limit() {
     }
 }
 
+fn has_rw_access(path: &str) -> bool {
+    let Ok(c_path) = CString::new(Path::new(path).as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(c_path.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
+}
+
+fn is_vfio_group_accessible(path: &str) -> bool {
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(_) => true,
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => has_rw_access(path),
+        Err(_) => false,
+    }
+}
+
 pub fn evaluate_vfio_readiness(gpu: &GpuDevice, vm_ram_gb: u32) -> VfioReadiness {
     let vfio_control_exists = Path::new("/dev/vfio/vfio").exists();
     let group_device_path = if gpu.iommu_group >= 0 {
@@ -57,12 +74,7 @@ pub fn evaluate_vfio_readiness(gpu: &GpuDevice, vm_ram_gb: u32) -> VfioReadiness
         String::new()
     };
     let group_device_exists = !group_device_path.is_empty() && Path::new(&group_device_path).exists();
-    let group_device_accessible = group_device_exists
-        && OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&group_device_path)
-            .is_ok();
+    let group_device_accessible = group_device_exists && is_vfio_group_accessible(&group_device_path);
 
     let all_group_members_bound_to_vfio = !gpu.group_members.is_empty()
         && gpu
@@ -101,6 +113,15 @@ pub fn evaluate_vfio_readiness(gpu: &GpuDevice, vm_ram_gb: u32) -> VfioReadiness
             "Not all GPU group functions are bound to vfio-pci: {}",
             unbound.join(", ")
         ));
+        if gpu
+            .group_members
+            .iter()
+            .any(|m| m.driver.as_deref() == Some("snd_hda_intel"))
+        {
+            setup_commands.push(
+                r#"echo 'softdep snd_hda_intel pre: vfio-pci' | sudo tee /etc/modprobe.d/99-winboat-vfio-softdep.conf"#.to_string(),
+            );
+        }
     }
     if group_device_exists && !group_device_accessible {
         issues.push(format!(
@@ -320,5 +341,64 @@ mod tests {
         assert_eq!(len, aml.len());
         let sum: u8 = aml.iter().fold(0_u8, |acc, &b| acc.wrapping_add(b));
         assert_eq!(sum, 0);
+    }
+
+    #[test]
+    fn has_rw_access_and_snd_hda_intel_softdep_hint() {
+        use crate::gpu::topology::{GpuVendor, PciFunction};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("winboat-rw-test-{nonce}"));
+        fs::write(&tmp, b"ok").unwrap();
+        assert!(has_rw_access(tmp.to_str().unwrap()));
+        let _ = fs::remove_file(&tmp);
+
+        let vga = PciFunction {
+            bdf: "0000:01:00.0".to_string(),
+            pci_class: "030000".to_string(),
+            vendor_id: "10de".to_string(),
+            device_id: "28e0".to_string(),
+            subsystem_vendor: "17aa".to_string(),
+            subsystem_device: "3d06".to_string(),
+            driver: Some("vfio-pci".to_string()),
+            iommu_group: 13,
+            name: "RTX 4060 Mobile".to_string(),
+            is_vga: true,
+            is_audio: false,
+        };
+        let audio = PciFunction {
+            bdf: "0000:01:00.1".to_string(),
+            pci_class: "040300".to_string(),
+            vendor_id: "10de".to_string(),
+            device_id: "22be".to_string(),
+            subsystem_vendor: "17aa".to_string(),
+            subsystem_device: "3d06".to_string(),
+            driver: Some("snd_hda_intel".to_string()),
+            iommu_group: 13,
+            name: "AD107 Audio".to_string(),
+            is_vga: false,
+            is_audio: true,
+        };
+        let gpu = GpuDevice {
+            primary: vga.clone(),
+            vendor: GpuVendor::Nvidia,
+            name: vga.name.clone(),
+            iommu_group: 13,
+            isolated: true,
+            is_boot_vga: false,
+            is_mobile_nvidia: true,
+            group_members: vec![vga, audio],
+            group_blockers: vec![],
+        };
+        let readiness = evaluate_vfio_readiness(&gpu, 8);
+        assert!(!readiness.all_group_members_bound_to_vfio);
+        assert!(readiness
+            .setup_commands
+            .iter()
+            .any(|c| c.contains("softdep snd_hda_intel pre: vfio-pci")));
     }
 }

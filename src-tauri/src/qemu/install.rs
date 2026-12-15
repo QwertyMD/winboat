@@ -231,6 +231,24 @@ pub fn build_autounattend_xml(
     )
 }
 
+fn maybe_enable_ready_vfio_gpu(cfg: &mut AppConfig) {
+    if cfg.gpu.enabled {
+        return;
+    }
+    let overview = crate::gpu::get_gpu_overview(cfg);
+    if let (Some(gpu), Some(vfio)) = (overview.selected_gpu, overview.vfio) {
+        if overview.topology.iommu_enabled
+            && gpu.isolated
+            && vfio.all_group_members_bound_to_vfio
+            && vfio.group_device_accessible
+            && vfio.memlock_sufficient
+        {
+            cfg.gpu.enabled = true;
+            cfg.gpu.pci_bdf = Some(gpu.primary.bdf);
+        }
+    }
+}
+
 pub async fn run_installation(
     app: AppHandle,
     qemu_mgr: Arc<QemuManager>,
@@ -320,6 +338,7 @@ pub async fn run_installation(
             cfg.vm.shared_folder_path = install_cfg.shared_folder_path.unwrap_or_default();
             cfg.vm.use_virtio = use_virtio;
             cfg.vm.display_adapter = DisplayAdapter::Virtio;
+            maybe_enable_ready_vfio_gpu(&mut cfg);
             save_config(&cfg)?;
 
             emit_progress(&app, "Completed", "Existing VM disk imported.");
@@ -412,6 +431,7 @@ pub async fn run_installation(
             let mut cfg = config_lock.write().await;
             cfg.vm.install_completed = true;
             cfg.vm.windows_iso_path = None;
+            maybe_enable_ready_vfio_gpu(&mut cfg);
             save_config(&cfg)?;
             emit_progress(&app, "Completed", "Windows installation completed and Guest API is online!");
             return Ok(());

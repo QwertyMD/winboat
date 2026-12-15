@@ -133,6 +133,8 @@ done
 SYS_FILES=(
     "/etc/udev/rules.d/99-winboat-vfio.rules"
     "/etc/security/limits.d/99-winboat-memlock.conf"
+    "/etc/modprobe.d/99-winboat-vfio-softdep.conf"
+    "/etc/modprobe.d/99-vfio-softdep.conf"
     "/usr/local/bin/winboat"
     "/usr/bin/winboat"
     "/usr/share/applications/winboat.desktop"

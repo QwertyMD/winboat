@@ -85,13 +85,13 @@ pub struct SwitchModeResult {
 
 pub fn recommended_supergfxd_conf() -> String {
     r#"{
-  "mode": "Hybrid",
+  "mode": "Vfio",
   "vfio_enable": true,
   "vfio_save": true,
   "always_reboot": false,
   "no_logind": false,
   "logout_timeout_s": 180,
-  "hotplug_type": "Std"
+  "hotplug_type": "None"
 }"#
     .to_string()
 }
@@ -105,7 +105,7 @@ pub fn audit_supergfxd_conf(path: &Path, is_asus_host: bool) -> SupergfxConfigAu
             hotplug_type: None,
             always_reboot: false,
             warnings: vec![format!(
-                "{} not found. Create it with \"vfio_enable\": true and \"hotplug_type\": \"Std\".",
+                "{} not found. Create it with \"mode\": \"Vfio\", \"vfio_enable\": true, and \"hotplug_type\": \"None\".",
                 path.display()
             )],
         };
@@ -160,7 +160,9 @@ pub fn audit_supergfxd_conf(path: &Path, is_asus_host: bool) -> SupergfxConfigAu
     if !is_asus_host {
         if let Some(ref hp) = hotplug_type {
             if hp.eq_ignore_ascii_case("asus") {
-                warnings.push("Non-ASUS laptop detected with hotplug_type=\"Asus\"; set \"hotplug_type\": \"Std\" in /etc/supergfxd.conf.".to_string());
+                warnings.push("Non-ASUS laptop detected with hotplug_type=\"Asus\"; set \"hotplug_type\": \"None\" in /etc/supergfxd.conf.".to_string());
+            } else if hp.eq_ignore_ascii_case("std") {
+                warnings.push("Non-ASUS laptop with hotplug_type=\"Std\" may bounce PCIe slot power or black-screen Wayland on live switch; prefer \"hotplug_type\": \"None\" with boot-time VFIO.".to_string());
             }
         }
     }
@@ -390,6 +392,22 @@ mod tests {
         assert!(audit.exists);
         assert!(!audit.vfio_enable);
         assert_eq!(audit.warnings.len(), 3);
+
+        fs::write(
+            &path,
+            r#"{"mode":"Vfio","vfio_enable":true,"vfio_save":true,"always_reboot":false,"hotplug_type":"None"}"#,
+        )
+        .unwrap();
+        let clean = audit_supergfxd_conf(&path, false);
+        assert!(clean.warnings.is_empty());
+
+        fs::write(
+            &path,
+            r#"{"mode":"Integrated","vfio_enable":true,"vfio_save":true,"always_reboot":false,"hotplug_type":"Std"}"#,
+        )
+        .unwrap();
+        let std_warn = audit_supergfxd_conf(&path, false);
+        assert_eq!(std_warn.warnings.len(), 1);
 
         let _ = fs::remove_file(&path);
     }

@@ -25,6 +25,7 @@ pub struct HostSpecs {
     pub free_rdp3_installed: bool,
     pub free_rdp_command: Option<String>,
     pub supergfxctl_installed: bool,
+    pub virtio_iso_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,6 +172,18 @@ pub fn find_ovmf_paths() -> (Option<String>, Option<String>) {
     (None, None)
 }
 
+pub fn find_virtio_iso_path() -> Option<String> {
+    let candidates = [
+        "/var/lib/libvirt/images/virtio-win.iso",
+        "/usr/share/virtio/virtio-win.iso",
+        "/usr/share/virtio-win/virtio-win.iso",
+    ];
+    candidates
+        .iter()
+        .find(|p| Path::new(p).is_file())
+        .map(|p| (*p).to_string())
+}
+
 pub fn command_exists(bin: &str) -> bool {
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
@@ -216,6 +229,7 @@ pub fn get_host_specs() -> HostSpecs {
         free_rdp3_installed: freerdp.is_some(),
         free_rdp_command: freerdp.map(|f| f.display()),
         supergfxctl_installed: command_exists("supergfxctl"),
+        virtio_iso_path: find_virtio_iso_path(),
     }
 }
 

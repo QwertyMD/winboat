@@ -49,7 +49,7 @@ pub fn build_freerdp_args(app: &WinApp, config: &AppConfig) -> Vec<String> {
     let stock = [
         "/cert:ignore",
         "+clipboard",
-        "/sound:sys:pulse",
+        "/audio-mode:1",
         "/microphone:sys:pulse",
         "/floatbar",
         "/gfx:AVC444:on",
@@ -86,7 +86,11 @@ pub fn build_freerdp_args(app: &WinApp, config: &AppConfig) -> Vec<String> {
             }
         })
         .collect();
-    combined.extend(additions);
+    for arg in additions {
+        if !combined.contains(&arg) {
+            combined.push(arg);
+        }
+    }
 
     let mut args = vec![
         format!("/u:{}", config.vm.username),
@@ -223,7 +227,21 @@ mod tests {
         };
         let d_args = build_freerdp_args(&desktop, &cfg);
         assert!(d_args.contains(&"/gfx:AVC444:on".to_string()));
+        assert!(d_args.contains(&"/audio-mode:1".to_string()));
+        assert!(!d_args.contains(&"/sound:sys:pulse".to_string()));
         assert!(d_args.contains(&"/dynamic-resolution".to_string()));
+
+        let mut cfg_dup = cfg.clone();
+        cfg_dup.rdp.rdp_args.push(crate::config::RdpArg {
+            original: None,
+            new_arg: "/audio-mode:1".to_string(),
+            is_replacement: false,
+        });
+        let dup_args = build_freerdp_args(&desktop, &cfg_dup);
+        assert_eq!(
+            dup_args.iter().filter(|a| a.as_str() == "/audio-mode:1").count(),
+            1
+        );
 
         let notepad = WinApp {
             id: None,

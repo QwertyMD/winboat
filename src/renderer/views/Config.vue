@@ -33,7 +33,7 @@
                     v-model:value="wbConfig.config.vm.sharedFolderEnabled"
                 >
                     <template #desc>
-                        Shares a host folder with Windows over QEMU user-net SMB (requires <span class="font-mono bg-neutral-700 rounded px-1">samba</span>).
+                        Shares a host folder with Windows over QEMU user-net SMB at <span class="font-mono bg-neutral-700 rounded px-1">\\10.0.2.4\qemu</span> (auto-mapped to <span class="font-mono bg-neutral-700 rounded px-1">Z:</span>; requires <span class="font-mono bg-neutral-700 rounded px-1">samba</span>).
                     </template>
                 </ConfigCard>
 
@@ -230,7 +230,7 @@
                     <ConfigCard
                         icon="mdi:swap-horizontal"
                         title="Auto-Switch to VFIO on VM Start"
-                        desc="Automatically switch supergfxctl from Integrated to VFIO before launching QEMU"
+                        desc="Automatically switch supergfxctl from Integrated to VFIO before launching QEMU (keep off when booting directly in VFIO mode to avoid Wayland hotplug black screens)"
                         type="switch"
                         v-model:value="wbConfig.config.gpu.autoSwitchToVfio"
                     />
@@ -296,7 +296,7 @@
                         v-model:value="wbConfig.config.gpu.disableVirtualDisplayWhenPassthrough"
                     />
                     <x-card class="p-3 my-0 bg-sky-950/30 border border-sky-400/20 text-xs text-sky-200">
-                        WinBoat pre-configures RDP GPU acceleration policies (<code>bEnumerateHWBeforeSW</code>, <code>AVCHardwareEncodePreferred</code>, <code>AVC444ModePreferred</code>) in <code>guest_server/RDPApps.reg</code>. If headless NVIDIA mobile drivers need an active display head, install a Windows Virtual Display Driver (such as <code>Virtual-Display-Driver</code> / <code>IddSampleDriver</code>) inside the guest.
+                        WinBoat pre-configures RDP GPU acceleration policies (<code>bEnumerateHWBeforeSW</code>, <code>AVCHardwareEncodePreferred</code>, <code>AVC444ModePreferred</code>), zero-lag QEMU audio (<code>/audio-mode:1</code>), and Win11 24H2 SMB guest auth (<code>\\10.0.2.4\qemu</code> / <code>Z:</code>) in <code>guest_server/</code>. If headless NVIDIA mobile drivers need an active display head, install a Windows Virtual Display Driver (such as <code>Virtual-Display-Driver</code> / <code>IddSampleDriver</code>) inside the guest.
                     </x-card>
                 </template>
             </div>

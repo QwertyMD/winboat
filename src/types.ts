@@ -118,6 +118,7 @@ export type HostSpecs = {
     freeRdp3Installed: boolean;
     freeRdpCommand: string | null;
     supergfxctlInstalled: boolean;
+    virtioIsoPath: string | null;
 };
 
 export type MemoryInfo = {
