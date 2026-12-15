@@ -97,7 +97,7 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
             "-tpmdev".to_string(),
             "emulator,id=tpm0,chardev=chrtpm".to_string(),
             "-device".to_string(),
-            "tpm-tis,tpmdev=tpm0".to_string(),
+            "tpm-crb,tpmdev=tpm0".to_string(),
         ]);
     }
 
@@ -210,10 +210,20 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
 
     match adapter {
         DisplayAdapter::Virtio => {
-            args.extend(["-device".to_string(), "virtio-vga".to_string()]);
+            args.extend([
+                "-vga".to_string(),
+                "none".to_string(),
+                "-device".to_string(),
+                "virtio-vga,edid=on,xres=1920,yres=1080".to_string(),
+            ]);
         }
         DisplayAdapter::Std => {
-            args.extend(["-vga".to_string(), "std".to_string()]);
+            args.extend([
+                "-vga".to_string(),
+                "none".to_string(),
+                "-device".to_string(),
+                "VGA,vgamem_mb=64,edid=on,xres=1920,yres=1080".to_string(),
+            ]);
         }
         DisplayAdapter::None => {
             args.extend(["-vga".to_string(), "none".to_string()]);
@@ -407,6 +417,27 @@ mod tests {
         assert!(joined.contains("ide-cd,drive=cdwin,bus=ide.0,bootindex=2"));
         assert!(joined.contains("ide-cd,drive=cdoem,bus=ide.1"));
         assert!(joined.contains("ide-cd,drive=cdvirtio,bus=ide.2"));
+        assert!(joined.contains("VGA,vgamem_mb=64,edid=on,xres=1920,yres=1080"));
+    }
+
+    #[test]
+    fn tpm_uses_crb_interface() {
+        let mut cfg = AppConfig::default();
+        cfg.vm.disk_path = "/tmp/win.qcow2".to_string();
+        let spec = QemuLaunchSpec {
+            config: cfg,
+            ovmf_code_path: "/usr/share/edk2/x64/OVMF_CODE.4m.fd".to_string(),
+            ovmf_vars_path: "/tmp/OVMF_VARS.fd".to_string(),
+            swtpm_sock_path: Some("/tmp/swtpm.sock".to_string()),
+            qmp_sock_path: "/tmp/qmp.sock".to_string(),
+            oem_iso_path: None,
+            install_mode: false,
+            vfio_gpu: None,
+            acpi_table_path: None,
+        };
+        let args = build_qemu_args(&spec).unwrap();
+        let joined = args.join(" ");
+        assert!(joined.contains("tpm-crb,tpmdev=tpm0"));
     }
 
     #[test]

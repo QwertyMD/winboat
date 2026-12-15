@@ -16,8 +16,8 @@
         "title": "WinBoat",
         "width": 1280,
         "height": 800,
-        "minWidth": 1280,
-        "minHeight": 800,
+        "minWidth": 960,
+        "minHeight": 640,
         "decorations": false,
         "transparent": false,
         "resizable": true

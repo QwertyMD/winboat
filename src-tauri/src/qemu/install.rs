@@ -106,16 +106,28 @@ pub fn build_autounattend_xml(
 ) -> String {
     let user = xml_escape(username);
     let pass = xml_escape(password);
+    let virtio_os = if windows_version.starts_with("10") {
+        "w10"
+    } else {
+        "w11"
+    };
     let driver_block = if use_virtio {
-        r#"        <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+        format!(
+            r#"        <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <DriverPaths>
-                <PathAndCredentials wcm:action="add" wcm:keyValue="1"><Path>D:\</Path></PathAndCredentials>
-                <PathAndCredentials wcm:action="add" wcm:keyValue="2"><Path>E:\</Path></PathAndCredentials>
-                <PathAndCredentials wcm:action="add" wcm:keyValue="3"><Path>F:\</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="1"><Path>C:\viostor\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="2"><Path>D:\viostor\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="3"><Path>E:\viostor\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="4"><Path>F:\viostor\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="5"><Path>C:\NetKVM\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="6"><Path>D:\NetKVM\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="7"><Path>E:\NetKVM\{virtio_os}\amd64</Path></PathAndCredentials>
+                <PathAndCredentials wcm:action="add" wcm:keyValue="8"><Path>F:\NetKVM\{virtio_os}\amd64</Path></PathAndCredentials>
             </DriverPaths>
         </component>"#
+        )
     } else {
-        ""
+        String::new()
     };
 
     let product_key_block = match windows_version {
@@ -420,7 +432,7 @@ mod tests {
 
     #[test]
     fn autounattend_xml_has_valid_namespaces_and_edition_keys() {
-        for version in ["11", "11e", "11l", "custom"] {
+        for version in ["11", "11e", "11l", "10", "custom"] {
             for use_virtio in [false, true] {
                 let xml = build_autounattend_xml("user&<name>", "p@ss\"<>", version, use_virtio);
                 assert!(xml.contains(
@@ -431,9 +443,17 @@ mod tests {
                 ));
                 assert!(!xml.contains("<Key></Key>"));
                 assert!(!xml.contains("<WillShowUI>Never</WillShowUI>"));
+                assert!(!xml.contains("<Path>D:\\</Path>"));
+                assert!(!xml.contains("<Path>E:\\</Path>"));
+                assert!(!xml.contains("<Path>F:\\</Path>"));
                 assert!(xml.contains("user&amp;&lt;name&gt;"));
                 assert!(xml.contains("p@ss&quot;&lt;&gt;"));
-                if version == "11" {
+                if use_virtio {
+                    let os_dir = if version == "10" { "w10" } else { "w11" };
+                    assert!(xml.contains(&format!(r"\viostor\{os_dir}\amd64")));
+                    assert!(xml.contains(&format!(r"\NetKVM\{os_dir}\amd64")));
+                }
+                if version == "11" || version == "10" {
                     assert!(xml.contains("VK7JG-NPHTM-C97JM-9MPGT-3V66T"));
                 } else if version == "11e" {
                     assert!(xml.contains("NPPR9-FWDCX-D2C8J-H872K-2YT43"));

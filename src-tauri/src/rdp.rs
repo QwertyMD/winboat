@@ -135,7 +135,7 @@ pub fn open_vnc_console() -> Result<(), String> {
     let target = format!("127.0.0.1:{HOST_VNC_PORT}");
     let vnc_url = format!("vnc://{target}");
     let viewers: &[(&str, Vec<String>)] = &[
-        ("vncviewer", vec![target.clone()]),
+        ("vncviewer", vec!["-Maximize=1".to_string(), target.clone()]),
         ("remote-viewer", vec![vnc_url.clone()]),
         ("remmina", vec!["-c".to_string(), vnc_url.clone()]),
         (

@@ -28,6 +28,9 @@ fn collect_tree(dir: &Path, parent_idx: usize, entries: &mut Vec<IsoEntry>) -> R
     for item in items {
         let path = item.path();
         let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
         let meta = item
             .metadata()
             .map_err(|e| format!("Failed metadata {}: {e}", path.display()))?;
