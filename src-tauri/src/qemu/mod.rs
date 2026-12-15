@@ -335,11 +335,13 @@ impl QemuManager {
     }
 
     pub async fn restart_vm(&self, config: &AppConfig) -> Result<String, String> {
-        let sock = qmp_sock_path();
-        if sock.exists() {
-            if let Ok(mut qmp) = QmpClient::connect(&sock).await {
-                if qmp.system_reset().await.is_ok() {
-                    return Ok("VM reset sent via QMP.".to_string());
+        if !config.vm.install_completed {
+            let sock = qmp_sock_path();
+            if sock.exists() {
+                if let Ok(mut qmp) = QmpClient::connect(&sock).await {
+                    if qmp.system_reset().await.is_ok() {
+                        return Ok("VM reset sent via QMP.".to_string());
+                    }
                 }
             }
         }
