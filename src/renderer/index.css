@@ -1,11 +1,10 @@
-@import url("https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,300..800;1,300..800&display=swap");
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 body {
     @apply bg-transparent overflow-hidden text-white;
-    font-family: "Open Sans", serif;
+    font-family: "Open Sans", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     font-optical-sizing: auto;
     font-weight: 400;
     font-style: normal;

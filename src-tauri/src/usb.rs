@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use tauri::{AppHandle, Manager};
 
 use crate::constants::{qmp_sock_path, USB_VID_BLACKLIST};
@@ -59,40 +60,43 @@ pub fn parse_usb_ids(content: &str) -> UsbIdDb {
     db
 }
 
-fn load_usb_ids_db(app: Option<&AppHandle>) -> UsbIdDb {
-    let mut candidates = vec![PathBuf::from("/usr/share/hwdata/usb.ids")];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("data/usb.ids"));
+fn load_usb_ids_db(app: Option<&AppHandle>) -> &'static UsbIdDb {
+    static USB_IDS_DB: OnceLock<UsbIdDb> = OnceLock::new();
+    USB_IDS_DB.get_or_init(|| {
+        let mut candidates = vec![PathBuf::from("/usr/share/hwdata/usb.ids")];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                candidates.push(exe_dir.join("data/usb.ids"));
+            }
         }
-    }
-    let data_home = std::env::var("XDG_DATA_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(".local")
-                .join("share")
-        });
-    candidates.push(data_home.join("winboat/data/usb.ids"));
-    if let Some(h) = app {
-        if let Ok(res) = h.path().resource_dir() {
-            candidates.push(res.join("data/usb.ids"));
+        let data_home = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("/tmp"))
+                    .join(".local")
+                    .join("share")
+            });
+        candidates.push(data_home.join("winboat/data/usb.ids"));
+        if let Some(h) = app {
+            if let Ok(res) = h.path().resource_dir() {
+                candidates.push(res.join("data/usb.ids"));
+            }
         }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("data/usb.ids"));
-        candidates.push(cwd.join("../data/usb.ids"));
-    }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("data/usb.ids"));
+            candidates.push(cwd.join("../data/usb.ids"));
+        }
 
-    for p in candidates {
-        if let Ok(text) = fs::read_to_string(p) {
-            return parse_usb_ids(&text);
+        for p in candidates {
+            if let Ok(text) = fs::read_to_string(p) {
+                return parse_usb_ids(&text);
+            }
         }
-    }
-    HashMap::new()
+        HashMap::new()
+    })
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {

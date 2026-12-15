@@ -242,9 +242,14 @@ pub fn build_iso_from_dir(src_dir: &Path, out_iso: &Path, volume_id: &str) -> Re
     collect_tree(src_dir, 0, &mut entries)?;
 
     let mut dir_indices = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        if e.is_dir {
-            dir_indices.push(i);
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(0_usize);
+    while let Some(idx) = queue.pop_front() {
+        dir_indices.push(idx);
+        for &child_idx in &entries[idx].children {
+            if entries[child_idx].is_dir {
+                queue.push_back(child_idx);
+            }
         }
     }
     for (n, &idx) in dir_indices.iter().enumerate() {
@@ -319,6 +324,10 @@ pub fn build_iso_from_dir(src_dir: &Path, out_iso: &Path, volume_id: &str) -> Re
         pvd[148..152].copy_from_slice(&pvd_m_pt_lba.to_be_bytes());
         let root_rec = build_dir_record(entries[0].pvd_lba, entries[0].size_pvd, true, &[0x00]);
         pvd[156..156 + root_rec.len()].copy_from_slice(&root_rec);
+        let iso_ts = b"2026010100000000\0";
+        for off in [813, 830, 847, 864] {
+            pvd[off..off + 17].copy_from_slice(iso_ts);
+        }
         pvd[881] = 1;
     }
 
@@ -343,6 +352,10 @@ pub fn build_iso_from_dir(src_dir: &Path, out_iso: &Path, volume_id: &str) -> Re
         svd[148..152].copy_from_slice(&svd_m_pt_lba.to_be_bytes());
         let root_rec = build_dir_record(entries[0].svd_lba, entries[0].size_svd, true, &[0x00]);
         svd[156..156 + root_rec.len()].copy_from_slice(&root_rec);
+        let iso_ts = b"2026010100000000\0";
+        for off in [813, 830, 847, 864] {
+            svd[off..off + 17].copy_from_slice(iso_ts);
+        }
         svd[881] = 1;
     }
 
@@ -406,6 +419,43 @@ mod tests {
         assert_eq!(&bytes[17 * SECTOR_SIZE..17 * SECTOR_SIZE + 6], b"\x02CD001");
         assert_eq!(&bytes[18 * SECTOR_SIZE..18 * SECTOR_SIZE + 6], b"\xffCD001");
         assert!(bytes.windows(11).any(|w| w == b"<unattend/>"));
+
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_file(&iso);
+    }
+
+    #[test]
+    fn path_table_uses_breadth_first_non_decreasing_parents() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let src = std::env::temp_dir().join(format!("winboat-iso-bfs-{nonce}"));
+        let iso = std::env::temp_dir().join(format!("winboat-iso-bfs-{nonce}.iso"));
+        fs::create_dir_all(src.join("oem/server/scripts")).unwrap();
+        fs::create_dir_all(src.join("oem/updater")).unwrap();
+        fs::write(src.join("oem/server/scripts/apps.ps1"), b"echo ok\n").unwrap();
+        fs::write(src.join("oem/updater/updater.exe"), b"MZ").unwrap();
+
+        build_iso_from_dir(&src, &iso, "WINBOAT_OEM").unwrap();
+        let bytes = fs::read(&iso).unwrap();
+        let pvd = &bytes[16 * SECTOR_SIZE..17 * SECTOR_SIZE];
+        let pt_len = u32::from_le_bytes(pvd[132..136].try_into().unwrap()) as usize;
+        let pt_lba = u32::from_le_bytes(pvd[140..144].try_into().unwrap()) as usize;
+        let pt = &bytes[pt_lba * SECTOR_SIZE..pt_lba * SECTOR_SIZE + pt_len];
+
+        let mut offset = 0_usize;
+        let mut parents = Vec::new();
+        while offset < pt_len {
+            let ident_len = pt[offset] as usize;
+            let parent_num = u16::from_le_bytes(pt[offset + 6..offset + 8].try_into().unwrap());
+            parents.push(parent_num);
+            offset += 8 + ident_len + (ident_len % 2);
+        }
+        assert!(parents.len() >= 5);
+        for w in parents.windows(2) {
+            assert!(w[0] <= w[1], "Path table parent numbers not non-decreasing: {parents:?}");
+        }
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_file(&iso);

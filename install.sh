@@ -169,11 +169,24 @@ APPS_DIR="$DATA_HOME/applications"
 ICON_PNG_DIR="$DATA_HOME/icons/hicolor/128x128/apps"
 ICON_SVG_DIR="$DATA_HOME/icons/hicolor/scalable/apps"
 
+ARCHIVE_HAS_GUEST_SERVER=false
+if tar -tzf "$ARCHIVE" | grep -qE '^(\./)?guest_server/'; then
+    ARCHIVE_HAS_GUEST_SERVER=true
+fi
+SAVED_GUEST_SERVER=""
+if ! $ARCHIVE_HAS_GUEST_SERVER && [[ -d "$INSTALL_DIR/guest_server" ]]; then
+    SAVED_GUEST_SERVER="$TMP_DIR/saved_guest_server"
+    cp -a "$INSTALL_DIR/guest_server" "$SAVED_GUEST_SERVER"
+fi
+
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR" "$ICON_PNG_DIR" "$ICON_SVG_DIR"
 
 echo "==> Extracting WinBoat to $INSTALL_DIR..."
 tar -xzf "$ARCHIVE" -C "$INSTALL_DIR"
+if [[ -n "$SAVED_GUEST_SERVER" ]] && [[ ! -d "$INSTALL_DIR/guest_server" ]]; then
+    cp -a "$SAVED_GUEST_SERVER" "$INSTALL_DIR/guest_server"
+fi
 chmod 0755 "$INSTALL_DIR/winboat"
 ln -sf "$INSTALL_DIR/winboat" "$BIN_DIR/winboat"
 

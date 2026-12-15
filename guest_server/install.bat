@@ -15,7 +15,8 @@ powershell -ExecutionPolicy Bypass -Command "Add-MpPreference -ExclusionPath '%W
 ::   server\   - the Guest Server (updatable)
 ::   updater\  - the Guest Server Updater (never updated)
 ::   guest_token, nssm.exe, RDPApps.reg, install.bat
-xcopy "%OEM_DIR%\*" "%WB_DIR%\" /Y /E
+xcopy "%OEM_DIR%\*" "%WB_DIR%\" /Y /E /I /Q
+attrib -R "%WB_DIR%\*" /S /D
 
 :: --- Guest Server service ---
 "%NSSM%" install WinBoatGuestServer "%WB_DIR%\server\winboat_guest_server.exe"
@@ -36,6 +37,9 @@ netsh advfirewall firewall add rule name="Allow WinBoat API 7148" dir=in action=
 netsh advfirewall firewall add rule name="Allow WinBoat Updater 7150" dir=in action=allow protocol=TCP localport=7150
 netsh advfirewall firewall set rule group="remote desktop" new enable=Yes
 netsh advfirewall firewall add rule name="Allow RDP 3389" dir=in action=allow protocol=TCP localport=3389
+netsh advfirewall firewall add rule name="Allow RDP 3389 UDP" dir=in action=allow protocol=UDP localport=3389
+sc config TermService start= auto
+net start TermService >nul 2>&1
 
 :: Start both services
 "%NSSM%" start WinBoatGuestServer

@@ -73,6 +73,6 @@ export class WinboatConfig {
     }
 
     async save(): Promise<void> {
-        await api.saveConfig(structuredClone(this.config));
+        await api.saveConfig(JSON.parse(JSON.stringify(this.config)) as AppConfig);
     }
 }

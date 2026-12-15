@@ -24,22 +24,28 @@
                 <div class="flex flex-col gap-0.5 justify-center w-full">
                     <x-label>Name</x-label>
                     <x-input
-                        v-model="currentAppForm.Name"
+                        :value="currentAppForm.Name"
                         class="!max-w-full"
-                        @input="(e: any) => (customAppName = e.target.value)"
+                        @input="(e: any) => { currentAppForm.Name = e.target.value; customAppName = e.target.value; }"
                         type="text"
                     />
 
                     <x-label class="mt-4">Path</x-label>
                     <x-input
-                        v-model="currentAppForm.Path"
+                        :value="currentAppForm.Path"
                         type="text"
                         class="!max-w-full"
-                        @input="(e: any) => (customAppPath = e.target.value)"
+                        @input="(e: any) => { currentAppForm.Path = e.target.value; customAppPath = e.target.value; }"
                     />
 
                     <x-label class="mt-2">Arguments</x-label>
-                    <x-input v-model="currentAppForm.Args" type="text" class="!max-w-full" placeholder="Optional" />
+                    <x-input
+                        :value="currentAppForm.Args"
+                        type="text"
+                        class="!max-w-full"
+                        placeholder="Optional"
+                        @input="(e: any) => (currentAppForm.Args = e.target.value)"
+                    />
                 </div>
             </div>
 
@@ -147,7 +153,7 @@
                 <x-card
                     v-for="app of computedApps"
                     :key="app.id"
-                    class="flex relative flex-row gap-2 justify-between items-center p-2 my-0 backdrop-blur-xl backdrop-brightness-150 cursor-pointer generic-hover bg-neutral-800/20"
+                    class="flex relative flex-row gap-2 justify-between items-center p-2 my-0 cursor-pointer generic-hover bg-neutral-800/55 border border-white/10"
                     :class="{
                         'bg-gradient-to-r from-yellow-600/20 bg-neutral-800/20': app.Source === 'custom',
                         'app-launching': launchingAppId === app.id,
@@ -202,7 +208,7 @@
 
 <script setup lang="ts">
 import { Icon } from "@iconify/vue";
-import { computed, onMounted, ref, useTemplateRef, watch, nextTick } from "vue";
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch, nextTick } from "vue";
 import { Winboat } from "../lib/winboat";
 import { WinboatConfig } from "../lib/config";
 import { api } from "../lib/api";
@@ -263,6 +269,8 @@ const computedApps = computed(() => {
     return appsCache;
 });
 
+const onScroll = () => contextMenuRef.value?.hide();
+
 onMounted(async () => {
     sortBy.value = wbConfig.config.appsSortOrder;
     await refreshApps();
@@ -275,15 +283,23 @@ onMounted(async () => {
         await debouncedFetchIcon(newVal, oldVal);
     });
 
-    const onScroll = () => contextMenuRef.value?.hide();
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onScroll);
+});
+
+onUnmounted(() => {
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onScroll);
 });
 
 async function refreshApps() {
     if (!winboat.isOnline.value) return;
     const loaded = await winboat.getApps();
-    apps.value = loaded.map(app => ({ ...app, id: crypto.randomUUID() }));
+    apps.value = loaded.map(app => ({
+        ...app,
+        Icon: app.Icon || AppIcons[DEFAULT_ICON],
+        id: `${app.Source}:${app.Name}:${app.Path}`,
+    }));
 }
 
 const debouncedFetchIcon = debounce(async (newVal: string, oldVal: string) => {
@@ -338,6 +354,8 @@ async function openContextMenu(event: MouseEvent, app: WinApp) {
 
 function openAddAppDialog() {
     orginalAppForm.value = null;
+    customAppName.value = "";
+    customAppPath.value = "";
     customAppIcon.value = `data:image/png;base64,${AppIcons[DEFAULT_ICON]}`;
     currentAppForm.value = {
         Name: "",

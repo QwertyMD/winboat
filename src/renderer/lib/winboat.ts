@@ -80,8 +80,22 @@ export class Winboat {
         this.vmStatus.value = snapshot.status ?? "Stopped";
         this.isOnline.value = snapshot.isOnline;
         this.rdpConnected.value = snapshot.rdpConnected;
-        this.metrics.value = snapshot.metrics;
         this.isUpdatingGuestServer.value = snapshot.isUpdatingGuestServer;
+
+        const cur = this.metrics.value;
+        const next = snapshot.metrics;
+        if (
+            cur.cpu.usage !== next.cpu.usage ||
+            cur.cpu.frequency !== next.cpu.frequency ||
+            cur.ram.used !== next.ram.used ||
+            cur.ram.total !== next.ram.total ||
+            cur.ram.percentage !== next.ram.percentage ||
+            cur.disk.used !== next.disk.used ||
+            cur.disk.total !== next.disk.total ||
+            cur.disk.percentage !== next.disk.percentage
+        ) {
+            this.metrics.value = next;
+        }
     }
 
     async startVm(): Promise<void> {

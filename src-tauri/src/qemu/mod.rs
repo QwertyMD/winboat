@@ -110,7 +110,7 @@ impl QemuManager {
     }
 
     pub async fn start_vm(&self, config: &AppConfig, install_mode: bool) -> Result<String, String> {
-        if self.get_status().await == VmStatus::Running {
+        if matches!(self.get_status().await, VmStatus::Running | VmStatus::Paused) {
             return Ok("VM is already running.".to_string());
         }
 
@@ -154,30 +154,45 @@ impl QemuManager {
         };
 
         let swtpm_sock = if config.vm.enable_tpm {
-            let tpm_dir = install_dir.join("tpm");
-            fs::create_dir_all(&tpm_dir).map_err(|e| format!("Failed creating tpm dir: {e}"))?;
-            let sock = tpm_dir.join("swtpm.sock");
-            let _ = fs::remove_file(&sock);
-            let child = Command::new("swtpm")
-                .args([
-                    "socket",
-                    "--tpm2",
-                    "--tpmstate",
-                    &format!("dir={}", tpm_dir.display()),
-                    "--ctrl",
-                    &format!("type=unixio,path={}", sock.display()),
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed starting swtpm: {e}"))?;
-            if let Some(pid) = child.id() {
-                let _ = fs::write(swtpm_pid_path(), pid.to_string());
+            if !crate::specs::command_exists("swtpm") {
+                log_line(
+                    &winboat_log_path(),
+                    "WARN",
+                    "swtpm not found in PATH; starting VM without TPM 2.0 emulator.",
+                );
+                None
+            } else {
+                let tpm_dir = install_dir.join("tpm");
+                fs::create_dir_all(&tpm_dir).map_err(|e| format!("Failed creating tpm dir: {e}"))?;
+                let sock = tpm_dir.join("swtpm.sock");
+                let _ = fs::remove_file(&sock);
+                let child = Command::new("swtpm")
+                    .args([
+                        "socket",
+                        "--tpm2",
+                        "--tpmstate",
+                        &format!("dir={}", tpm_dir.display()),
+                        "--ctrl",
+                        &format!("type=unixio,path={}", sock.display()),
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("Failed starting swtpm: {e}"))?;
+                if let Some(pid) = child.id() {
+                    let _ = fs::write(swtpm_pid_path(), pid.to_string());
+                }
+                let mut guard = self.handles.lock().await;
+                guard.swtpm = Some(child);
+                drop(guard);
+                for _ in 0..40 {
+                    if sock.exists() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Some(sock.to_string_lossy().to_string())
             }
-            let mut guard = self.handles.lock().await;
-            guard.swtpm = Some(child);
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            Some(sock.to_string_lossy().to_string())
         } else {
             None
         };

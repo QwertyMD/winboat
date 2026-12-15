@@ -95,6 +95,7 @@
                         <x-throbber v-else class="w-8"></x-throbber>
                     </x-button>
                     <span v-if="saveNotice" class="text-sm text-emerald-400">{{ saveNotice }}</span>
+                    <span v-if="saveError" class="text-sm text-red-400">{{ saveError }}</span>
                 </div>
             </div>
         </div>
@@ -116,7 +117,7 @@
 
                 <x-card
                     v-if="gpuOverview"
-                    class="p-4 my-0 backdrop-blur-xl backdrop-brightness-150 bg-neutral-800/20 flex flex-col gap-4"
+                    class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-4"
                 >
                     <div class="flex flex-row items-center justify-between gap-4">
                         <div>
@@ -304,7 +305,7 @@
         <!-- USB Passthrough -->
         <div>
             <x-label class="mb-4 text-neutral-300">USB Passthrough</x-label>
-            <x-card class="p-4 my-0 backdrop-blur-xl backdrop-brightness-150 bg-neutral-800/20 flex flex-col gap-3">
+            <x-card class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-3">
                 <div class="flex flex-row justify-between items-center">
                     <span class="text-sm text-neutral-400">Pass host USB devices directly to QEMU via QMP</span>
                     <x-button @click="refreshUsbDevices">Refresh USB</x-button>
@@ -395,7 +396,7 @@
                 />
                 <x-card
                     v-if="wbConfig.config.advancedFeatures"
-                    class="p-4 my-0 backdrop-blur-xl backdrop-brightness-150 bg-neutral-800/20 flex flex-col gap-3"
+                    class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-3"
                 >
                     <div class="flex flex-row items-center justify-between">
                         <h2 class="text-base font-semibold m-0">FreeRDP Arguments</h2>
@@ -463,8 +464,10 @@ const wbConfig = WinboatConfig.getInstance();
 const winboat = Winboat.getInstance();
 const maxNumCores = ref(0);
 const maxRamGb = ref(0);
+const smbdInstalled = ref(true);
 const isSaving = ref(false);
 const saveNotice = ref("");
+const saveError = ref("");
 const gpuOverview = ref<GpuOverview | null>(null);
 const isSwitchingGpu = ref(false);
 const gpuSwitchMsg = ref("");
@@ -500,10 +503,14 @@ const errors = computed(() => {
 });
 
 const warnings = computed(() => {
+    const list: string[] = [];
     if (wbConfig.config.vm.ramGb < RECOMMENDED_VM_RAM_GB) {
-        return [`Allocating less than ${RECOMMENDED_VM_RAM_GB} GB RAM may limit Windows performance`];
+        list.push(`Allocating less than ${RECOMMENDED_VM_RAM_GB} GB RAM may limit Windows performance`);
     }
-    return [];
+    if (wbConfig.config.vm.sharedFolderEnabled && !smbdInstalled.value) {
+        list.push("Samba (smbd) is not installed; disable Shared Folder or install samba.");
+    }
+    return list;
 });
 
 onMounted(async () => {
@@ -511,6 +518,7 @@ onMounted(async () => {
     const specs = await api.getHostSpecs();
     maxNumCores.value = specs.cpuCores;
     maxRamGb.value = Math.floor(specs.ramGb);
+    smbdInstalled.value = specs.smbdInstalled;
     await refreshGpuOverview();
     await refreshUsbDevices();
 });
@@ -518,12 +526,15 @@ onMounted(async () => {
 async function saveAll() {
     isSaving.value = true;
     saveNotice.value = "";
+    saveError.value = "";
     try {
         await wbConfig.save();
         saveNotice.value =
             winboat.vmStatus.value === "Running"
                 ? "Saved. Restart VM to apply QEMU/GPU hardware changes."
                 : "Configuration saved.";
+    } catch (e) {
+        saveError.value = String(e);
     } finally {
         isSaving.value = false;
     }

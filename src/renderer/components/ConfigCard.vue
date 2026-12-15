@@ -1,6 +1,6 @@
 <template>
     <x-card
-        class="flex flex-row justify-between items-center p-2 py-3 my-0 w-full backdrop-blur-xl backdrop-brightness-150 bg-neutral-800/20"
+        class="flex flex-row justify-between items-center p-2 py-3 my-0 w-full bg-neutral-800/55 border border-white/10"
     >
         <div>
             <div class="flex flex-row gap-2 items-center mb-2">
@@ -29,7 +29,8 @@
                     :max="props.max"
                     :value="value"
                     v-on:keydown="(e: any) => ensureNumericInput(e)"
-                    @input="(e: any) => (value = Number(/^\d+$/.exec(e.target.value)![0] || props.min))"
+                    @input="onNumericInput"
+                    @change="onNumericChange"
                     required
                 />
                 <x-button
@@ -46,10 +47,10 @@
             <template v-else-if="props.type === 'dropdown'">
                 <x-select
                     class="w-20"
-                    @change="(e: any) => (value = e.detail.newValue)"
+                    @change="onDropdownChange"
                 >
                     <x-menu>
-                        <x-menuitem v-for="(opt, key) in props.options" :value="opt" :key="key" :toggled="value === opt">
+                        <x-menuitem v-for="(opt, key) in props.options" :value="opt" :key="key" :toggled="String(value) === String(opt)">
                             <x-label>{{ opt }}{{ props.unit ?? '' }}</x-label>
                         </x-menuitem>
                     </x-menu>
@@ -150,5 +151,24 @@ function applyStep(step: number) {
     }
 
     value.value = Math.min(Math.max(props.min ?? Number.MIN_SAFE_INTEGER, tmp), props.max ?? Number.MAX_SAFE_INTEGER);
+}
+
+function onNumericInput(e: any) {
+    const raw = String(e?.target?.value ?? "").trim();
+    if (/^\d+$/.test(raw)) {
+        value.value = Number(raw);
+    }
+}
+
+function onNumericChange(e: any) {
+    const raw = String(e?.target?.value ?? "").trim();
+    const parsed = /^\d+$/.test(raw) ? Number(raw) : (props.min ?? 0);
+    value.value = Math.min(Math.max(props.min ?? Number.MIN_SAFE_INTEGER, parsed), props.max ?? Number.MAX_SAFE_INTEGER);
+}
+
+function onDropdownChange(e: any) {
+    const newVal = e?.detail?.newValue;
+    const matched = props.options?.find(opt => String(opt) === String(newVal));
+    value.value = matched !== undefined ? matched : newVal;
 }
 </script>

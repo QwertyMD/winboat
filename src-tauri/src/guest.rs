@@ -10,14 +10,14 @@ use std::time::Duration;
 use crate::config::{save_config, AppConfig, WinApp};
 use crate::constants::{app_usage_path, guest_api_url, guest_token_path, guest_update_url};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CpuMetrics {
     pub usage: f64,
     pub frequency: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RamMetrics {
     pub used: u64,
@@ -25,7 +25,7 @@ pub struct RamMetrics {
     pub percentage: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskMetrics {
     pub used: u64,
@@ -33,7 +33,7 @@ pub struct DiskMetrics {
     pub percentage: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Metrics {
     pub cpu: CpuMetrics,

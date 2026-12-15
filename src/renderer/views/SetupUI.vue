@@ -155,6 +155,7 @@
                                 <x-input type="password" class="!max-w-full" :value="confirmPassword" @input="(e: any) => (confirmPassword = e.target.value)" />
                             </div>
                         </div>
+                        <p v-if="userValidationHint" class="text-xs text-amber-300 m-0">{{ userValidationHint }}</p>
                         <div class="flex flex-row gap-4 mt-4">
                             <x-button class="px-6" @click="currentStepIdx--">Back</x-button>
                             <x-button toggled class="px-6" :disabled="!userStepOk" @click="currentStepIdx++">Next</x-button>
@@ -179,6 +180,9 @@
                         <x-checkbox :toggled="folderSharing" @toggle="folderSharing = !folderSharing">
                             <x-label>Share host folder with Windows</x-label>
                         </x-checkbox>
+                        <p v-if="folderSharing && !specs.smbdInstalled" class="text-xs text-amber-300 m-0">
+                            Install <code>samba</code> (<code>smbd</code>) to use host folder sharing.
+                        </p>
                         <div v-if="folderSharing" class="flex flex-row gap-2 items-center">
                             <x-input readonly :value="sharedFolderPath" class="!max-w-full flex-1" />
                             <x-button @click="pickSharedFolder">Browse</x-button>
@@ -205,7 +209,13 @@
                         </div>
                         <div v-else-if="installing && !installDone" class="flex flex-col gap-3">
                             <x-progressbar></x-progressbar>
-                            <x-button @click="api.openVmConsole()">Open VNC Console</x-button>
+                            <p class="text-xs text-neutral-400 m-0">
+                                In VNC Console, press any key when prompted to boot from CD/DVD.
+                            </p>
+                            <div class="flex flex-row gap-3">
+                                <x-button @click="api.openVmConsole()">Open VNC Console</x-button>
+                                <x-button @click="api.restartVm()">Restart VM</x-button>
+                            </div>
                         </div>
                         <div v-else>
                             <x-button toggled class="px-6" @click="finishSetup">Finish</x-button>
@@ -296,9 +306,33 @@ const locationStepOk = computed(() => {
     return useExistingDisk.value ? !!existingDiskPath.value : !!windowsIsoPath.value;
 });
 
-const userStepOk = computed(
-    () => username.value.length >= 2 && password.value.length >= 4 && password.value === confirmPassword.value,
-);
+const RESERVED_WINDOWS_USERS = new Set([
+    "administrator",
+    "guest",
+    "defaultaccount",
+    "wdagutilityaccount",
+]);
+
+const userValidationHint = computed(() => {
+    const trimmed = username.value.trim();
+    if (RESERVED_WINDOWS_USERS.has(trimmed.toLowerCase())) {
+        return `Username "${trimmed}" is reserved by Windows. Choose another username.`;
+    }
+    if (confirmPassword.value.length > 0 && password.value !== confirmPassword.value) {
+        return "Passwords do not match.";
+    }
+    return "";
+});
+
+const userStepOk = computed(() => {
+    const trimmed = username.value.trim();
+    return (
+        trimmed.length >= 2 &&
+        !RESERVED_WINDOWS_USERS.has(trimmed.toLowerCase()) &&
+        password.value.length >= 4 &&
+        password.value === confirmPassword.value
+    );
+});
 
 onMounted(async () => {
     const user = await api.getHostUsername();
@@ -306,7 +340,13 @@ onMounted(async () => {
     installFolder.value = `/home/${user}/winboat`;
     sharedFolderPath.value = `/home/${user}`;
     await refreshPrereqs();
-    prereqTimer = window.setInterval(refreshPrereqs, 3000);
+    cpuCores.value = Math.min(cpuCores.value, Math.max(2, specs.value.cpuCores));
+    ramGb.value = Math.min(ramGb.value, Math.max(MIN_VM_RAM_GB, Math.floor(specs.value.ramGb)));
+    prereqTimer = window.setInterval(() => {
+        if (currentStep.value.id === "PREREQUISITES") {
+            void refreshPrereqs();
+        }
+    }, 3000);
     unlistenProgress = await api.onInstallProgress(ev => {
         installState.value = ev.state;
         installMessage.value = ev.message;
@@ -341,7 +381,7 @@ async function refreshPrereqs() {
 async function pickInstallFolder() {
     const dir = await api.pickDirectory("Select VM Install Folder", installFolder.value);
     if (dir) {
-        installFolder.value = `${dir}/winboat`;
+        installFolder.value = dir.endsWith("/winboat") ? dir : `${dir}/winboat`;
         await refreshPrereqs();
     }
 }
@@ -395,5 +435,28 @@ async function finishSetup() {
 <style scoped>
 .step-block {
     @apply flex flex-col gap-4 h-full justify-center;
+}
+
+.bounce-enter-active,
+.bounce-leave-active,
+.bouncedown-enter-active,
+.bouncedown-leave-active {
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+
+.bounce-enter-from,
+.bounce-leave-to {
+    opacity: 0;
+    transform: scale(0.97);
+}
+
+.bouncedown-enter-from {
+    opacity: 0;
+    transform: translateY(8px);
+}
+
+.bouncedown-leave-to {
+    opacity: 0;
+    transform: translateY(-8px);
 }
 </style>

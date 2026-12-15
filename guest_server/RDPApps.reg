@@ -1,34 +1,34 @@
 Windows Registry Editor Version 5.00
 
-    ; Disable RemoteApp allowlist so all applications can be used in Remote Desktop sessions
-    [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList]
-    "fDisabledAllowList"=dword:00000001
+; Disable RemoteApp allowlist so all applications can be used in Remote Desktop sessions
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList]
+"fDisabledAllowList"=dword:00000001
 
-    ; Allow unlisted programs to be run in Remote Desktop sessions
-    [HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services]
-    "fAllowUnlistedRemotePrograms"=dword:00000001
-    "bEnumerateHWBeforeSW"=dword:00000001
-    "AVCHardwareEncodePreferred"=dword:00000001
-    "AVC444ModePreferred"=dword:00000001
-    "fEnableVirtualizedGraphics"=dword:00000001
+; Allow unlisted programs to be run in Remote Desktop sessions
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services]
+"fAllowUnlistedRemotePrograms"=dword:00000001
+"bEnumerateHWBeforeSW"=dword:00000001
+"AVCHardwareEncodePreferred"=dword:00000001
+"AVC444ModePreferred"=dword:00000001
+"fEnableVirtualizedGraphics"=dword:00000001
 
-    ; Enable Remote Desktop connections and 60 FPS DWM frame interval
-    [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server]
-    "fDenyTSConnections"=dword:00000000
+; Enable Remote Desktop connections and 60 FPS DWM frame interval
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server]
+"fDenyTSConnections"=dword:00000000
 
-    [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations]
-    "DWMFRAMEINTERVAL"=dword:0000000f
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations]
+"DWMFRAMEINTERVAL"=dword:0000000f
 
-    [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp]
-    "UserAuthentication"=dword:00000000
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp]
+"UserAuthentication"=dword:00000000
 
-    ; Disable automatic administrator logon at startup
-    [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon]
-    "AutoAdminLogon"="0"
+; Disable automatic administrator logon at startup
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon]
+"AutoAdminLogon"="0"
 
-    ; Always use the server's keyboard layout, TODO: Investigate
-    [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Keyboard Layout]
-    "IgnoreRemoteKeyboardLayout"=dword:00000001
+; Always use the server's keyboard layout, TODO: Investigate
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Keyboard Layout]
+"IgnoreRemoteKeyboardLayout"=dword:00000001
 
-    ; Disable "Do you want your PC to be discoverable" prompt after each host system reboot
-    [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff]
+; Disable "Do you want your PC to be discoverable" prompt after each host system reboot
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowOff]

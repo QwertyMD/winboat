@@ -98,11 +98,16 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub fn build_autounattend_xml(username: &str, password: &str, use_virtio: bool) -> String {
+pub fn build_autounattend_xml(
+    username: &str,
+    password: &str,
+    windows_version: &str,
+    use_virtio: bool,
+) -> String {
     let user = xml_escape(username);
     let pass = xml_escape(password);
     let driver_block = if use_virtio {
-        r#"        <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+        r#"        <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <DriverPaths>
                 <PathAndCredentials wcm:action="add" wcm:keyValue="1"><Path>D:\</Path></PathAndCredentials>
                 <PathAndCredentials wcm:action="add" wcm:keyValue="2"><Path>E:\</Path></PathAndCredentials>
@@ -113,23 +118,31 @@ pub fn build_autounattend_xml(username: &str, password: &str, use_virtio: bool) 
         ""
     };
 
+    let product_key_block = match windows_version {
+        "11" | "10" => "<ProductKey><Key>VK7JG-NPHTM-C97JM-9MPGT-3V66T</Key><WillShowUI>OnError</WillShowUI></ProductKey>",
+        "11e" | "10e" => "<ProductKey><Key>NPPR9-FWDCX-D2C8J-H872K-2YT43</Key><WillShowUI>OnError</WillShowUI></ProductKey>",
+        _ => "<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>",
+    };
+
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
-<unattend xmlns="urn:schemas-microsoft-com:unattend">
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
     <settings pass="windowsPE">
-        <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-            <SetupUILanguage><UILanguage>en-US</UILanguage></SetupUILanguage>
+        <component name="Microsoft-Windows-International-Core-WinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+            <SetupUILanguage><UILanguage>en-US</UILanguage><WillShowUI>OnError</WillShowUI></SetupUILanguage>
             <InputLocale>0409:00000409</InputLocale>
             <SystemLocale>en-US</SystemLocale>
             <UILanguage>en-US</UILanguage>
             <UserLocale>en-US</UserLocale>
         </component>
 {driver_block}
-        <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+        <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <RunSynchronous>
                 <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
                 <RunSynchronousCommand wcm:action="add"><Order>2</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
                 <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+                <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+                <RunSynchronousCommand wcm:action="add"><Order>5</Order><Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
             </RunSynchronous>
             <DiskConfiguration>
                 <Disk wcm:action="add">
@@ -145,6 +158,7 @@ pub fn build_autounattend_xml(username: &str, password: &str, use_virtio: bool) 
                         <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
                     </ModifyPartitions>
                 </Disk>
+                <WillShowUI>OnError</WillShowUI>
             </DiskConfiguration>
             <ImageInstall>
                 <OSImage>
@@ -154,19 +168,21 @@ pub fn build_autounattend_xml(username: &str, password: &str, use_virtio: bool) 
             </ImageInstall>
             <UserData>
                 <AcceptEula>true</AcceptEula>
-                <ProductKey><Key></Key><WillShowUI>Never</WillShowUI></ProductKey>
+                <FullName>{user}</FullName>
+                <Organization>WinBoat</Organization>
+                {product_key_block}
             </UserData>
         </component>
     </settings>
     <settings pass="specialize">
-        <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <RunSynchronous>
                 <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
             </RunSynchronous>
         </component>
     </settings>
     <settings pass="oobeSystem">
-        <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+        <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <OOBE>
                 <HideEULAPage>true</HideEULAPage>
                 <HideLocalAccountScreen>true</HideLocalAccountScreen>
@@ -194,7 +210,7 @@ pub fn build_autounattend_xml(username: &str, password: &str, use_virtio: bool) 
                 <SynchronousCommand wcm:action="add">
                     <Order>1</Order>
                     <Description>Install WinBoat Guest Server</Description>
-                    <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-PSDrive -PSProvider FileSystem | ForEach-Object {{ $p = Join-Path $_.Root 'oem\install.bat'; if (Test-Path $p) {{ New-Item -ItemType Directory -Force -Path 'C:\OEM' | Out-Null; Copy-Item -Recurse -Force (Join-Path $_.Root 'oem\*') 'C:\OEM\'; cmd /c 'C:\OEM\install.bat' }} }}"</CommandLine>
+                    <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($d in Get-PSDrive -PSProvider FileSystem) {{ $p = Join-Path $d.Root 'oem\install.bat'; if (Test-Path $p) {{ New-Item -ItemType Directory -Force -Path 'C:\OEM' | Out-Null; Copy-Item -Recurse -Force (Join-Path $d.Root 'oem\*') 'C:\OEM\'; attrib -R 'C:\OEM\*' /S /D; cmd /c 'C:\OEM\install.bat'; break }} }}"</CommandLine>
                 </SynchronousCommand>
             </FirstLogonCommands>
         </component>
@@ -211,6 +227,11 @@ pub async fn run_installation(
 ) -> Result<(), String> {
     emit_progress(&app, "Preparing", "Preparing installation environment...");
 
+    if qemu_mgr.get_status().await != crate::qemu::VmStatus::Stopped {
+        let current_cfg = config_lock.read().await.clone();
+        let _ = qemu_mgr.stop_vm(&current_cfg, true).await;
+    }
+
     let wb_dir = winboat_dir();
     fs::create_dir_all(&wb_dir).map_err(|e| format!("Failed creating WinBoat dir: {e}"))?;
     let install_dir = PathBuf::from(&install_cfg.install_folder);
@@ -220,7 +241,11 @@ pub async fn run_installation(
     let (_, vars_tmpl) = find_ovmf_paths();
     let vars_tmpl = vars_tmpl.ok_or_else(|| "OVMF_VARS firmware template not found on host".to_string())?;
     let ovmf_vars_dest = install_dir.join("OVMF_VARS.fd");
-    if !ovmf_vars_dest.exists() {
+    let is_existing_disk = install_cfg
+        .existing_disk_path
+        .as_ref()
+        .is_some_and(|p| !p.trim().is_empty());
+    if !ovmf_vars_dest.exists() || !is_existing_disk {
         fs::copy(&vars_tmpl, &ovmf_vars_dest)
             .map_err(|e| format!("Failed copying OVMF_VARS: {e}"))?;
     }
@@ -230,6 +255,20 @@ pub async fn run_installation(
     fs::create_dir_all(&oem_dst).map_err(|e| format!("Failed creating OEM dir: {e}"))?;
     if let Some(dist_dir) = resolve_guest_server_dist_dir(&app) {
         copy_dir_recursive(&dist_dir.join("oem"), &oem_dst)?;
+    } else if !is_existing_disk {
+        return Err(
+            "WinBoat Guest Server OEM payload not found. Reinstall from a GitHub Release or build guest_server with Go (pnpm run build:gs)."
+                .to_string(),
+        );
+    }
+    if !is_existing_disk
+        && (!oem_dst.join("install.bat").exists()
+            || !oem_dst.join("server/winboat_guest_server.exe").exists())
+    {
+        return Err(
+            "WinBoat Guest Server OEM payload not found. Reinstall from a GitHub Release or build guest_server with Go (pnpm run build:gs)."
+                .to_string(),
+        );
     }
 
     let token = uuid::Uuid::new_v4().to_string();
@@ -309,7 +348,12 @@ pub async fn run_installation(
     let _ = fs::remove_dir_all(&iso_root);
     fs::create_dir_all(iso_root.join("oem")).map_err(|e| e.to_string())?;
     copy_dir_recursive(&oem_dst, &iso_root.join("oem"))?;
-    let xml = build_autounattend_xml(&install_cfg.username, &install_cfg.password, use_virtio);
+    let xml = build_autounattend_xml(
+        &install_cfg.username,
+        &install_cfg.password,
+        &install_cfg.windows_version,
+        use_virtio,
+    );
     fs::write(iso_root.join("autounattend.xml"), xml).map_err(|e| e.to_string())?;
     build_iso_from_dir(&iso_root, &oem_iso_path(), "WINBOAT_OEM")?;
 
@@ -361,8 +405,42 @@ pub async fn run_installation(
             return Ok(());
         }
         let status = qemu_mgr.get_status().await;
-        if status == crate::qemu::VmStatus::Stopped {
+        if matches!(
+            status,
+            crate::qemu::VmStatus::Stopped | crate::qemu::VmStatus::Error
+        ) {
             return Err("QEMU exited before Guest API became online. Check qemu.log.".to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autounattend_xml_has_valid_namespaces_and_edition_keys() {
+        for version in ["11", "11e", "11l", "custom"] {
+            for use_virtio in [false, true] {
+                let xml = build_autounattend_xml("user&<name>", "p@ss\"<>", version, use_virtio);
+                assert!(xml.contains(
+                    r#"<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
+                ));
+                assert!(xml.contains(
+                    r#"<component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
+                ));
+                assert!(!xml.contains("<Key></Key>"));
+                assert!(!xml.contains("<WillShowUI>Never</WillShowUI>"));
+                assert!(xml.contains("user&amp;&lt;name&gt;"));
+                assert!(xml.contains("p@ss&quot;&lt;&gt;"));
+                if version == "11" {
+                    assert!(xml.contains("VK7JG-NPHTM-C97JM-9MPGT-3V66T"));
+                } else if version == "11e" {
+                    assert!(xml.contains("NPPR9-FWDCX-D2C8J-H872K-2YT43"));
+                } else {
+                    assert!(xml.contains("<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"));
+                }
+            }
         }
     }
 }

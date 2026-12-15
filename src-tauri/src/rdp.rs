@@ -118,10 +118,14 @@ pub fn build_freerdp_args(app: &WinApp, config: &AppConfig) -> Vec<String> {
         args.push("-wallpaper".to_string());
         args.push(format!("/scale-desktop:{}", config.rdp.scale_desktop));
         args.push(format!("/wm-class:winboat-{clean_name}"));
-        args.push(format!(
-            "/app:program:{},name:{},cmd:\"{}\"",
-            app.path, clean_name, app.args
-        ));
+        if app.args.trim().is_empty() {
+            args.push(format!("/app:program:{},name:{}", app.path, clean_name));
+        } else {
+            args.push(format!(
+                "/app:program:{},name:{},cmd:\"{}\"",
+                app.path, clean_name, app.args
+            ));
+        }
     }
 
     args.into_iter().filter(|s| !s.trim().is_empty()).collect()
@@ -129,15 +133,20 @@ pub fn build_freerdp_args(app: &WinApp, config: &AppConfig) -> Vec<String> {
 
 pub fn open_vnc_console() -> Result<(), String> {
     let target = format!("127.0.0.1:{HOST_VNC_PORT}");
-    for viewer in ["vncviewer", "remote-viewer"] {
+    let vnc_url = format!("vnc://{target}");
+    let viewers: &[(&str, Vec<String>)] = &[
+        ("vncviewer", vec![target.clone()]),
+        ("remote-viewer", vec![vnc_url.clone()]),
+        ("remmina", vec!["-c".to_string(), vnc_url.clone()]),
+        (
+            "wlvncc",
+            vec!["127.0.0.1".to_string(), HOST_VNC_PORT.to_string()],
+        ),
+    ];
+    for (viewer, viewer_args) in viewers {
         if crate::specs::command_exists(viewer) {
-            let arg = if viewer == "remote-viewer" {
-                format!("vnc://{target}")
-            } else {
-                target.clone()
-            };
             Command::new(viewer)
-                .arg(arg)
+                .args(viewer_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -148,7 +157,7 @@ pub fn open_vnc_console() -> Result<(), String> {
     }
 
     Command::new("xdg-open")
-        .arg(format!("vnc://{target}"))
+        .arg(vnc_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

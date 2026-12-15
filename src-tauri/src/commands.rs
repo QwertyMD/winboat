@@ -28,7 +28,7 @@ pub struct AppState {
     pub vm_snapshot: Arc<RwLock<VmStateSnapshot>>,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VmStateSnapshot {
     pub status: Option<VmStatus>,
@@ -46,23 +46,31 @@ pub fn get_host_username() -> String {
 }
 
 #[tauri::command]
-pub fn get_host_specs_cmd() -> HostSpecs {
-    get_host_specs()
+pub async fn get_host_specs_cmd() -> Result<HostSpecs, String> {
+    tokio::task::spawn_blocking(get_host_specs)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_memory_info_cmd() -> MemoryInfo {
-    get_memory_info()
+pub async fn get_memory_info_cmd() -> Result<MemoryInfo, String> {
+    tokio::task::spawn_blocking(get_memory_info)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_disk_space_cmd(path: String) -> Result<DiskSpaceInfo, String> {
-    get_disk_space_gb(&path)
+pub async fn get_disk_space_cmd(path: String) -> Result<DiskSpaceInfo, String> {
+    tokio::task::spawn_blocking(move || get_disk_space_gb(&path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn check_path_writable_cmd(path: String) -> bool {
-    is_path_writable(&path)
+pub async fn check_path_writable_cmd(path: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || is_path_writable(&path))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -152,8 +160,10 @@ pub async fn unpause_vm_cmd(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_vm_console_cmd() -> Result<(), String> {
-    open_vnc_console()
+pub async fn open_vm_console_cmd() -> Result<(), String> {
+    tokio::task::spawn_blocking(open_vnc_console)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -255,8 +265,10 @@ pub async fn resize_icon_file_cmd(file_path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn list_usb_devices_cmd(app: AppHandle) -> Vec<HostUsbDevice> {
-    list_host_usb_devices(Some(&app))
+pub async fn list_usb_devices_cmd(app: AppHandle) -> Result<Vec<HostUsbDevice>, String> {
+    tokio::task::spawn_blocking(move || list_host_usb_devices(Some(&app)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -5,18 +5,17 @@
     >
         <!-- Decoration -->
         <div
-            class="gradient-ball absolute -z-10 left-0 bottom-0 translate-x-[-50%] translate-y-[50%] w-[90vw] aspect-square opacity-15"
+            class="gradient-ball-left pointer-events-none absolute -z-10 left-0 bottom-0 translate-x-[-35%] translate-y-[35%] w-[70vw] aspect-square opacity-35"
         ></div>
         <div
-            class="gradient-ball absolute -z-10 right-0 top-0 translate-x-[50%] translate-y-[-50%] w-[90vw] aspect-square opacity-15"
-            style="filter: hue-rotate(45deg) blur(200px)"
+            class="gradient-ball-right pointer-events-none absolute -z-10 right-0 top-0 translate-x-[35%] translate-y-[-35%] w-[70vw] aspect-square opacity-35"
         ></div>
 
         <!-- Titlebar -->
         <x-titlebar
             data-tauri-drag-region
             @buttonclick="handleTitleBarEvent"
-            class="backdrop-blur-xl bg-neutral-900/50"
+            class="bg-neutral-900/90"
         >
             <x-label data-tauri-drag-region>WinBoat</x-label>
         </x-titlebar>
@@ -26,7 +25,7 @@
             v-if="$route.name !== 'SetupUI'"
             class="flex flex-row h-[calc(100vh-2rem)]"
         >
-            <x-nav class="flex flex-col flex-none gap-0.5 w-72 backdrop-blur-xl bg-gray-500/10 backdrop-contrast-90">
+            <x-nav class="flex flex-col flex-none gap-0.5 w-72 bg-neutral-900/65 border-r border-white/10">
                 <div
                     v-if="winboat.rdpConnected.value"
                     class="w-full bg-gradient-to-r from-indigo-500 via-indigo-400 to-blue-500 text-white !mt-0 py-1 shadow-md shadow-indigo-500/50 transition-all duration-300 hover:brightness-105 flex flex-row items-center justify-center gap-2"
@@ -48,7 +47,7 @@
                     :to="route.path"
                     :key="route.path"
                 >
-                    <x-navitem>
+                    <x-navitem :toggled="$route.path === route.path">
                         <Icon class="mr-4 w-5 h-5" :icon="(route.meta!.icon as string)" />
                         <x-label>{{ route.name }}</x-label>
                     </x-navitem>
@@ -62,9 +61,9 @@
                     <Icon class="w-6 h-6 opacity-60" icon="icon-park-solid:toolkit"></Icon>
                     <h1 class="my-0 text-2xl font-semibold opacity-60">WinBoat</h1>
                     <Icon class="w-6 h-6" icon="bitcoin-icons:caret-right-filled"></Icon>
-                    <Icon class="w-6 h-6" :icon="(useRoute().meta.icon as string)"></Icon>
+                    <Icon class="w-6 h-6" :icon="($route.meta.icon as string)"></Icon>
                     <h1 class="my-0 text-2xl font-semibold">
-                        {{ useRoute().name }}
+                        {{ $route.name }}
                     </h1>
                 </div>
                 <router-view v-slot="{ Component }">
@@ -82,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { type RouteRecordRaw, RouterLink, useRoute, useRouter } from "vue-router";
+import { type RouteRecordRaw, RouterLink, useRouter } from "vue-router";
 import { routes } from "./router";
 import { Icon } from "@iconify/vue";
 import { computed, onMounted, ref } from "vue";
@@ -92,7 +91,6 @@ import { Winboat } from "./lib/winboat";
 import { WinboatConfig } from "./lib/config";
 
 const $router = useRouter();
-const $route = useRoute();
 const appVer = import.meta.env.VITE_APP_VERSION;
 const isDev = import.meta.env.DEV;
 const hostUsername = ref("user");
@@ -134,20 +132,24 @@ dialog::backdrop {
     backdrop-filter: blur(8px);
 }
 
-.gradient-ball {
+.gradient-ball-left {
     border-radius: 99999px;
-    background:
-        linear-gradient(197.37deg, #7450db -0.38%, rgba(138, 234, 240, 0) 101.89%),
-        linear-gradient(115.93deg, #3e88f6 4.86%, rgba(62, 180, 246, 0.33) 38.05%, rgba(62, 235, 246, 0) 74.14%),
-        radial-gradient(
-            56.47% 76.87% at 6.92% 7.55%,
-            rgba(62, 136, 246, 0.7) 0%,
-            rgba(62, 158, 246, 0.182) 52.16%,
-            rgba(62, 246, 246, 0) 100%
-        ),
-        linear-gradient(306.53deg, #2ee4e3 19.83%, rgba(46, 228, 227, 0) 97.33%);
-    background-blend-mode: normal, normal, normal, normal, normal, normal;
-    filter: blur(200px);
+    background: radial-gradient(
+        circle at center,
+        rgba(62, 136, 246, 0.35) 0%,
+        rgba(46, 228, 227, 0.16) 40%,
+        rgba(116, 80, 219, 0) 70%
+    );
+}
+
+.gradient-ball-right {
+    border-radius: 99999px;
+    background: radial-gradient(
+        circle at center,
+        rgba(116, 80, 219, 0.35) 0%,
+        rgba(62, 180, 246, 0.16) 40%,
+        rgba(46, 228, 227, 0) 70%
+    );
 }
 
 .fade-enter-active,

@@ -14,7 +14,7 @@ use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
 use crate::commands::{AppState, VmStateSnapshot};
-use crate::config::{load_config, InstanceLock};
+use crate::config::{load_config, save_config, InstanceLock};
 use crate::guest::{guest_health_sync, guest_metrics_sync, guest_rdp_status_sync};
 use crate::qemu::{QemuManager, VmStatus};
 use crate::usb::{list_host_usb_devices, qmp_attach_usb};
@@ -45,6 +45,7 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut was_online = false;
+                let mut last_snapshot: Option<VmStateSnapshot> = None;
                 loop {
                     let state = handle.state::<AppState>();
                     let status = state.qemu.get_status().await;
@@ -78,6 +79,14 @@ pub fn run() {
                     };
 
                     if is_online && !was_online {
+                        if !state.config.read().await.vm.install_completed {
+                            let mut cfg = state.config.write().await;
+                            if !cfg.vm.install_completed {
+                                cfg.vm.install_completed = true;
+                                cfg.vm.windows_iso_path = None;
+                                let _ = save_config(&cfg);
+                            }
+                        }
                         let pt_list = state.config.read().await.passed_through_devices.clone();
                         if !pt_list.is_empty() {
                             let host_devs = list_host_usb_devices(Some(&handle));
@@ -100,8 +109,12 @@ pub fn run() {
                         is_updating_guest_server: false,
                     };
                     *state.vm_snapshot.write().await = snapshot.clone();
-                    let _ = handle.emit("vm-state-updated", snapshot);
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if last_snapshot.as_ref() != Some(&snapshot) {
+                        last_snapshot = Some(snapshot.clone());
+                        let _ = handle.emit("vm-state-updated", snapshot);
+                    }
+                    let sleep_secs = if status == VmStatus::Running { 2 } else { 3 };
+                    tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
                 }
             });
             Ok(())

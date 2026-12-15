@@ -26,11 +26,18 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
         return Err("VM disk path is not configured".to_string());
     }
 
+    let is_secboot = spec.ovmf_code_path.contains("secboot");
+    let machine_arg = if is_secboot {
+        "type=q35,accel=kvm,usb=off,vmport=off,kernel-irqchip=on,smm=on".to_string()
+    } else {
+        "type=q35,accel=kvm,usb=off,vmport=off,kernel-irqchip=on".to_string()
+    };
+
     let mut args = vec![
         "-name".to_string(),
         "WinBoat,process=winboat-qemu".to_string(),
         "-machine".to_string(),
-        "type=q35,accel=kvm,usb=off,vmport=off,kernel-irqchip=on".to_string(),
+        machine_arg,
         "-m".to_string(),
         format!("{}G", vm.ram_gb.max(2)),
         "-smp".to_string(),
@@ -76,6 +83,12 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
         "-drive".to_string(),
         format!("if=pflash,format=raw,file={}", spec.ovmf_vars_path),
     ]);
+    if is_secboot {
+        args.extend([
+            "-global".to_string(),
+            "driver=cfi.pflash01,property=secure,value=on".to_string(),
+        ]);
+    }
 
     if let Some(ref tpm_sock) = spec.swtpm_sock_path {
         args.extend([
@@ -156,6 +169,12 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
          hostfwd=tcp:127.0.0.1:{HOST_UPDATE_PORT}-:{GUEST_UPDATE_PORT}"
     );
     if vm.shared_folder_enabled && !vm.shared_folder_path.trim().is_empty() {
+        if !crate::specs::command_exists("smbd") {
+            return Err(
+                "Samba (smbd) is required for Shared Folder. Install samba or disable Shared Folder in Configuration."
+                    .to_string(),
+            );
+        }
         netdev.push_str(&format!(",smb={}", vm.shared_folder_path));
     }
     args.extend([
@@ -388,5 +407,26 @@ mod tests {
         assert!(joined.contains("ide-cd,drive=cdwin,bus=ide.0,bootindex=2"));
         assert!(joined.contains("ide-cd,drive=cdoem,bus=ide.1"));
         assert!(joined.contains("ide-cd,drive=cdvirtio,bus=ide.2"));
+    }
+
+    #[test]
+    fn secboot_ovmf_enables_smm_and_secure_pflash() {
+        let mut cfg = AppConfig::default();
+        cfg.vm.disk_path = "/tmp/win.qcow2".to_string();
+        let spec = QemuLaunchSpec {
+            config: cfg,
+            ovmf_code_path: "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd".to_string(),
+            ovmf_vars_path: "/tmp/OVMF_VARS.fd".to_string(),
+            swtpm_sock_path: None,
+            qmp_sock_path: "/tmp/qmp.sock".to_string(),
+            oem_iso_path: None,
+            install_mode: false,
+            vfio_gpu: None,
+            acpi_table_path: None,
+        };
+        let args = build_qemu_args(&spec).unwrap();
+        let joined = args.join(" ");
+        assert!(joined.contains("smm=on"));
+        assert!(joined.contains("driver=cfi.pflash01,property=secure,value=on"));
     }
 }

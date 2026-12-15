@@ -1,7 +1,7 @@
 <template>
     <div>
         <x-card
-            class="bg-neutral-800/20 backdrop-brightness-150 backdrop-blur-xl flex flex-row items-center justify-between"
+            class="bg-neutral-800/55 border border-white/10 flex flex-row items-center justify-between"
         >
             <div class="flex flex-row gap-4 items-center">
                 <div class="border-[0.4rem] border-gray-900/30 rounded-md">
@@ -120,13 +120,19 @@
         >
             {{ winboat.lastNotice.value }}
         </x-card>
+        <x-card
+            v-if="wbConfig.config.vm.installed && !wbConfig.config.vm.installCompleted"
+            class="mt-4 bg-amber-900/25 border border-amber-400/30 text-amber-200 p-3 text-sm"
+        >
+            Windows installation is still finishing (VM boots in install mode). Once WinBoat Guest API comes online, install mode completes automatically.
+        </x-card>
 
         <!-- Metrics -->
         <div
             class="grid grid-cols-3 w-full gap-8 mt-4 transition-all duration-200"
             :class="{ 'blur-sm opacity-50': !winboat.isOnline.value }"
         >
-            <x-card class="bg-neutral-800/20 backdrop-brightness-150 backdrop-blur-xl flex flex-row gap-2 pl-0 my-0">
+            <x-card class="bg-neutral-800/55 border border-white/10 flex flex-row gap-2 pl-0 my-0">
                 <apexchart
                     class="translate-y-2"
                     type="radialBar"
@@ -148,7 +154,7 @@
                     </p>
                 </div>
             </x-card>
-            <x-card class="bg-neutral-800/20 backdrop-brightness-150 backdrop-blur-xl flex flex-row gap-2 pl-0 my-0">
+            <x-card class="bg-neutral-800/55 border border-white/10 flex flex-row gap-2 pl-0 my-0">
                 <apexchart
                     class="translate-y-2"
                     type="radialBar"
@@ -170,7 +176,7 @@
                     </p>
                 </div>
             </x-card>
-            <x-card class="bg-neutral-800/20 backdrop-brightness-150 backdrop-blur-xl flex flex-row gap-2 pl-0 my-0">
+            <x-card class="bg-neutral-800/55 border border-white/10 flex flex-row gap-2 pl-0 my-0">
                 <apexchart
                     class="translate-y-2"
                     type="radialBar"
@@ -212,8 +218,8 @@ const gpuOverview = ref<GpuOverview | null>(null);
 
 const wallpaper = computed(() =>
     wbConfig.config.vm.windowsVersion.includes("11")
-        ? "./img/wallpaper/win11.webp"
-        : "./img/wallpaper/win10.webp",
+        ? "/img/wallpaper/win11.webp"
+        : "/img/wallpaper/win10.webp",
 );
 
 const supergfxModeLabel = computed(() => {
@@ -240,7 +246,6 @@ onMounted(async () => {
     if (wbConfig.config.gpu.enabled) {
         gpuOverview.value = await api.getGpuOverview();
     }
-    document.querySelector<HTMLButtonElement>("x-navitem")?.click();
 });
 
 async function handleStart() {
