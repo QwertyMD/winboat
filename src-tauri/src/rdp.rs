@@ -1,6 +1,6 @@
 use std::process::{Command, Stdio};
 
-use crate::config::{log_line, AppConfig, MultiMonitorMode, WinApp};
+use crate::config::{log_line, AppConfig, MultiMonitorMode};
 use crate::constants::{winboat_log_path, HOST_RDP_PORT, HOST_VNC_PORT};
 
 #[derive(Debug, Clone)]
@@ -45,7 +45,7 @@ pub fn find_freerdp() -> Option<FreeRdpInstallation> {
     None
 }
 
-pub fn build_freerdp_args(app: &WinApp, config: &AppConfig) -> Vec<String> {
+pub fn build_desktop_freerdp_args(config: &AppConfig) -> Vec<String> {
     let stock = [
         "/cert:ignore",
         "+clipboard",
@@ -99,38 +99,18 @@ pub fn build_freerdp_args(app: &WinApp, config: &AppConfig) -> Vec<String> {
         format!("/port:{HOST_RDP_PORT}"),
     ];
     args.extend(combined);
+    args.push("+f".to_string());
+    args.push("/dynamic-resolution".to_string());
 
-    let clean_name: String = app
-        .name
-        .chars()
-        .filter(|c| !matches!(c, ',' | '.' | '\'' | '"'))
-        .collect();
-
-    if app.path == "WINDOWS_DESKTOP" {
-        args.push("+f".to_string());
-        args.push("/dynamic-resolution".to_string());
-        if config.rdp.smartcard_enabled {
-            args.push("/smartcard".to_string());
-        }
-        args.push(format!("/scale:{}", config.rdp.scale));
-    } else {
-        match config.rdp.multi_monitor {
-            MultiMonitorMode::Span => args.push("+span".to_string()),
-            MultiMonitorMode::MultiMon => args.push("/multimon".to_string()),
-            MultiMonitorMode::None => {}
-        }
-        args.push("-wallpaper".to_string());
-        args.push(format!("/scale-desktop:{}", config.rdp.scale_desktop));
-        args.push(format!("/wm-class:winboat-{clean_name}"));
-        if app.args.trim().is_empty() {
-            args.push(format!("/app:program:{},name:{}", app.path, clean_name));
-        } else {
-            args.push(format!(
-                "/app:program:{},name:{},cmd:\"{}\"",
-                app.path, clean_name, app.args
-            ));
-        }
+    match config.rdp.multi_monitor {
+        MultiMonitorMode::Span => args.push("+span".to_string()),
+        MultiMonitorMode::MultiMon => args.push("/multimon".to_string()),
+        MultiMonitorMode::None => {}
     }
+    if config.rdp.smartcard_enabled {
+        args.push("/smartcard".to_string());
+    }
+    args.push(format!("/scale:{}", config.rdp.scale));
 
     args.into_iter().filter(|s| !s.trim().is_empty()).collect()
 }
@@ -170,14 +150,10 @@ pub fn open_vnc_console() -> Result<(), String> {
     Ok(())
 }
 
-pub fn launch_app(app: &WinApp, config: &AppConfig) -> Result<(), String> {
-    if app.path == "VM_CONSOLE_VNC" {
-        return open_vnc_console();
-    }
-
+pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
     let install = find_freerdp()
         .ok_or_else(|| "FreeRDP 3.x (xfreerdp3 / wlfreerdp3) not found on system.".to_string())?;
-    let args = build_freerdp_args(app, config);
+    let args = build_desktop_freerdp_args(config);
 
     let redacted: Vec<String> = args
         .iter()
@@ -192,16 +168,20 @@ pub fn launch_app(app: &WinApp, config: &AppConfig) -> Result<(), String> {
     log_line(
         &winboat_log_path(),
         "INFO",
-        &format!("Launching FreeRDP: {} {}", install.display(), redacted.join(" ")),
+        &format!(
+            "Launching Windows Desktop via FreeRDP: {} {}",
+            install.display(),
+            redacted.join(" ")
+        ),
     );
 
-    let mut cmd = Command::new(&install.bin);
-    cmd.args(&install.prefix_args)
+    Command::new(&install.bin)
+        .args(&install.prefix_args)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    cmd.spawn()
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| format!("Failed launching FreeRDP: {e}"))?;
     Ok(())
 }
@@ -211,49 +191,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn freerdp_args_gate_dynamic_resolution_to_desktop() {
+    fn builds_desktop_freerdp_args_with_hw_gfx_and_no_duplicates() {
         let mut cfg = AppConfig::default();
         cfg.vm.username = "alice".to_string();
         cfg.vm.password = "secret".to_string();
-
-        let desktop = WinApp {
-            id: None,
-            name: "Windows Desktop".to_string(),
-            path: "WINDOWS_DESKTOP".to_string(),
-            args: String::new(),
-            icon: String::new(),
-            source: "internal".to_string(),
-            usage: Some(0),
-        };
-        let d_args = build_freerdp_args(&desktop, &cfg);
-        assert!(d_args.contains(&"/gfx:AVC444:on".to_string()));
-        assert!(d_args.contains(&"/audio-mode:1".to_string()));
-        assert!(!d_args.contains(&"/sound:sys:pulse".to_string()));
-        assert!(d_args.contains(&"/dynamic-resolution".to_string()));
-
-        let mut cfg_dup = cfg.clone();
-        cfg_dup.rdp.rdp_args.push(crate::config::RdpArg {
+        cfg.rdp.multi_monitor = MultiMonitorMode::MultiMon;
+        cfg.rdp.rdp_args.push(crate::config::RdpArg {
             original: None,
             new_arg: "/audio-mode:1".to_string(),
             is_replacement: false,
         });
-        let dup_args = build_freerdp_args(&desktop, &cfg_dup);
+
+        let args = build_desktop_freerdp_args(&cfg);
+        assert!(args.contains(&"/gfx:AVC444:on".to_string()));
+        assert!(args.contains(&"/audio-mode:1".to_string()));
+        assert!(args.contains(&"+f".to_string()));
+        assert!(args.contains(&"/dynamic-resolution".to_string()));
+        assert!(args.contains(&"/multimon".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("/app:")));
         assert_eq!(
-            dup_args.iter().filter(|a| a.as_str() == "/audio-mode:1").count(),
+            args.iter().filter(|a| a.as_str() == "/audio-mode:1").count(),
             1
         );
-
-        let notepad = WinApp {
-            id: None,
-            name: "Notepad".to_string(),
-            path: "C:\\Windows\\notepad.exe".to_string(),
-            args: String::new(),
-            icon: String::new(),
-            source: "system".to_string(),
-            usage: Some(0),
-        };
-        let n_args = build_freerdp_args(&notepad, &cfg);
-        assert!(!n_args.contains(&"/dynamic-resolution".to_string()));
-        assert!(n_args.iter().any(|a| a.starts_with("/app:program:")));
     }
 }

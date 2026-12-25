@@ -27,7 +27,7 @@
                     <div v-if="currentStep.id === 'WELCOME'" class="step-block">
                         <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
                         <p class="text-lg text-gray-400">
-                            WinBoat runs Windows natively on Linux via QEMU/KVM with FreeRDP RemoteApp and optional NVIDIA VFIO GPU passthrough.
+                            WinBoat runs a direct Windows Desktop on Linux via QEMU/KVM with dynamic host-shared CPU, memory, thin-provisioned storage, and shared GPU acceleration without locking your GPU from Linux.
                         </p>
                         <div class="flex flex-row gap-4">
                             <x-button toggled class="px-6" @click="currentStepIdx++">Next</x-button>
@@ -48,7 +48,7 @@
                                 <span :class="specs.cpuCores >= 2 ? 'text-green-500' : 'text-red-500'">
                                     {{ specs.cpuCores >= 2 ? "✔" : "✘" }}
                                 </span>
-                                At least 2 CPU cores (Detected: {{ specs.cpuCores }})
+                                At least 2 CPU cores (Detected: {{ specs.cpuCores }} cores / {{ specs.logicalCpus }} threads)
                             </li>
                             <li>
                                 <span :class="specs.kvmEnabled ? 'text-green-500' : 'text-red-500'">
@@ -81,10 +81,10 @@
                                 swtpm TPM 2.0 emulator (recommended for Windows 11)
                             </li>
                             <li class="text-neutral-400 text-sm">
-                                <span :class="specs.supergfxctlInstalled ? 'text-green-500' : 'text-neutral-400'">
-                                    {{ specs.supergfxctlInstalled ? "✔" : "•" }}
+                                <span :class="specs.vulkaninfoInstalled ? 'text-green-500' : 'text-neutral-400'">
+                                    {{ specs.vulkaninfoInstalled ? "✔" : "•" }}
                                 </span>
-                                supergfxctl (optional, for NVIDIA VFIO switching)
+                                Vulkan GPU tools (optional, recommended for Shared Dynamic GPU)
                             </li>
                         </ul>
                         <div class="flex flex-row gap-4 mt-4">
@@ -162,21 +162,34 @@
                         </div>
                     </div>
 
-                    <!-- Hardware Config -->
+                    <!-- Dynamic Resources -->
                     <div v-if="currentStep.id === 'HARDWARE'" class="step-block">
                         <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
-                        <div>
-                            <label class="text-sm text-neutral-400">CPU Cores: {{ cpuCores }}</label>
-                            <x-slider :value="cpuCores" :min="2" :max="Math.max(2, specs.cpuCores)" step="1" @change="(e: any) => (cpuCores = Number(e.target.value))" />
+
+                        <x-checkbox :toggled="dynamicCpu" @toggle="dynamicCpu = !dynamicCpu">
+                            <x-label>Dynamic CPU sharing (all {{ specs.logicalCpus || specs.cpuCores }} host threads, no pinning)</x-label>
+                        </x-checkbox>
+                        <div v-if="!dynamicCpu">
+                            <label class="text-sm text-neutral-400">Fixed CPU Cores: {{ cpuCores }}</label>
+                            <x-slider :value="cpuCores" :min="2" :max="Math.max(2, specs.logicalCpus || specs.cpuCores)" step="1" @change="(e: any) => (cpuCores = Number(e.target.value))" />
                         </div>
-                        <div>
-                            <label class="text-sm text-neutral-400">RAM: {{ ramGb }} GB</label>
+
+                        <x-checkbox :toggled="dynamicMemory" @toggle="dynamicMemory = !dynamicMemory">
+                            <x-label>Dynamic Memory (balloon + returns idle RAM to Linux)</x-label>
+                        </x-checkbox>
+                        <div v-if="!dynamicMemory">
+                            <label class="text-sm text-neutral-400">Fixed RAM: {{ ramGb }} GB</label>
                             <x-slider :value="ramGb" :min="MIN_VM_RAM_GB" :max="Math.max(MIN_VM_RAM_GB, Math.floor(specs.ramGb))" step="1" @change="(e: any) => (ramGb = Number(e.target.value))" />
                         </div>
-                        <div v-if="!useExistingDisk">
+
+                        <x-checkbox v-if="!useExistingDisk" :toggled="dynamicStorage" @toggle="dynamicStorage = !dynamicStorage">
+                            <x-label>Dynamic Thin-Provisioned Storage ({{ diskSpaceGb }} GB NVMe ceiling, auto-reclaim)</x-label>
+                        </x-checkbox>
+                        <div v-if="!useExistingDisk && !dynamicStorage">
                             <label class="text-sm text-neutral-400">Disk Size: {{ diskSpaceGb }} GB</label>
                             <x-slider :value="diskSpaceGb" :min="MIN_DISK_GB" :max="Math.max(MIN_DISK_GB, freeDiskGb)" step="8" @change="(e: any) => (diskSpaceGb = Number(e.target.value))" />
                         </div>
+
                         <x-checkbox :toggled="folderSharing" @toggle="folderSharing = !folderSharing">
                             <x-label>Share host folder with Windows</x-label>
                         </x-checkbox>
@@ -196,7 +209,7 @@
                     <!-- Review & Install -->
                     <div v-if="currentStep.id === 'INSTALL'" class="step-block">
                         <h1 class="text-3xl font-semibold">{{ installState || "Ready to Install" }}</h1>
-                        <p class="text-base text-gray-300">{{ installMessage || "Click Install to create your QEMU/KVM Windows VM." }}</p>
+                        <p class="text-base text-gray-300">{{ installMessage || "Click Install to create your dynamic QEMU/KVM Windows VM." }}</p>
                         <x-card
                             v-if="installError"
                             class="bg-red-900/30 border border-red-500/40 text-red-200 p-3 text-sm whitespace-pre-wrap"
@@ -233,7 +246,14 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../lib/api";
 import { Winboat } from "../lib/winboat";
-import { MIN_DISK_GB, MIN_HOST_RAM_GB, MIN_VM_RAM_GB, RECOMMENDED_VM_RAM_GB, WINDOWS_VERSIONS } from "../lib/constants";
+import {
+    DEFAULT_DYNAMIC_DISK_GB,
+    MIN_DISK_GB,
+    MIN_HOST_RAM_GB,
+    MIN_VM_RAM_GB,
+    RECOMMENDED_VM_RAM_GB,
+    WINDOWS_VERSIONS,
+} from "../lib/constants";
 import type { HostSpecs, InstallConfiguration } from "../../types";
 
 const $router = useRouter();
@@ -242,7 +262,7 @@ const steps = [
     { id: "PREREQUISITES", title: "Pre-Requisites", icon: "line-md:check-all" },
     { id: "LOCATION", title: "Location & Media", icon: "line-md:folder-arrow-down-filled" },
     { id: "USER", title: "Windows & User", icon: "line-md:account" },
-    { id: "HARDWARE", title: "Hardware", icon: "famicons:hardware-chip-outline" },
+    { id: "HARDWARE", title: "Dynamic Resources", icon: "famicons:hardware-chip-outline" },
     { id: "INSTALL", title: "Installation", icon: "line-md:downloading-loop" },
 ];
 
@@ -251,6 +271,7 @@ const currentStep = computed(() => steps[currentStepIdx.value]);
 
 const specs = ref<HostSpecs>({
     cpuCores: 2,
+    logicalCpus: 4,
     ramGb: 0,
     availableRamGb: 0,
     kvmEnabled: false,
@@ -263,7 +284,8 @@ const specs = ref<HostSpecs>({
     smbdInstalled: false,
     freeRdp3Installed: false,
     freeRdpCommand: null,
-    supergfxctlInstalled: false,
+    vulkaninfoInstalled: false,
+    systemdScopeAvailable: false,
     virtioIsoPath: null,
 });
 
@@ -277,9 +299,12 @@ const windowsVersion = ref("11");
 const username = ref("winboat");
 const password = ref("");
 const confirmPassword = ref("");
+const dynamicCpu = ref(true);
 const cpuCores = ref(4);
+const dynamicMemory = ref(true);
 const ramGb = ref(8);
-const diskSpaceGb = ref(64);
+const dynamicStorage = ref(true);
+const diskSpaceGb = ref(DEFAULT_DYNAMIC_DISK_GB);
 const folderSharing = ref(false);
 const sharedFolderPath = ref("");
 const installing = ref(false);
@@ -341,8 +366,8 @@ onMounted(async () => {
     installFolder.value = `/home/${user}/winboat`;
     sharedFolderPath.value = `/home/${user}`;
     await refreshPrereqs();
-    const defaultCores = Math.max(4, Math.floor(specs.value.cpuCores / 2));
-    cpuCores.value = Math.min(defaultCores, Math.max(2, specs.value.cpuCores));
+    const defaultCores = Math.max(4, Math.floor((specs.value.logicalCpus || specs.value.cpuCores) / 2));
+    cpuCores.value = Math.min(defaultCores, Math.max(2, specs.value.logicalCpus || specs.value.cpuCores));
     const defaultRam = Math.max(RECOMMENDED_VM_RAM_GB, Math.min(8, Math.floor(specs.value.ramGb / 2)));
     ramGb.value = Math.min(defaultRam, Math.max(MIN_VM_RAM_GB, Math.floor(specs.value.ramGb)));
     if (!virtioIsoPath.value && specs.value.virtioIsoPath) {
@@ -418,8 +443,11 @@ async function beginInstall() {
     const cfg: InstallConfiguration = {
         windowsVersion: windowsVersion.value,
         windowsLanguage: "English",
+        dynamicCpu: dynamicCpu.value,
         cpuCores: cpuCores.value,
+        dynamicMemory: dynamicMemory.value,
         ramGb: ramGb.value,
+        dynamicStorage: dynamicStorage.value,
         installFolder: installFolder.value,
         diskSpaceGb: diskSpaceGb.value,
         username: username.value,

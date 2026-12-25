@@ -3,19 +3,19 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::RwLock;
 
-use crate::config::{save_config, AppConfig, WinApp};
-use crate::constants::{qemu_log_path, winboat_log_path, HOST_VNC_PORT};
-use crate::gpu::supergfx::{recommended_supergfxd_conf, switch_mode, GfxMode, SwitchModeResult};
-use crate::gpu::vfio::grant_vfio_device_access;
-use crate::gpu::{get_gpu_overview, GpuOverview};
-use crate::guest::{
-    add_custom_app as guest_add_custom_app, fetch_app_icon_sync, fetch_guest_apps_sync,
-    increment_app_usage, remove_custom_app as guest_remove_custom_app, resize_icon_to_base64_png,
-    update_custom_app as guest_update_custom_app, Metrics,
+use crate::config::{save_config, AppConfig, CpuPriority};
+use crate::constants::{drivers_iso_path, qemu_log_path, winboat_log_path, HOST_VNC_PORT};
+use crate::gpu::runtime::{
+    build_guest_drivers_iso, detect_shared_gpu_runtime, install_shared_gpu_runtime,
+    SharedGpuRuntime,
 };
+use crate::gpu::vulkan::enumerate_host_gpus;
+use crate::gpu::{get_gpu_overview, GpuOverview};
+use crate::guest::{guest_trim_storage_sync, Metrics};
 use crate::qemu::install::{run_installation, InstallConfiguration, InstallProgressEvent};
 use crate::qemu::{QemuManager, VmStatus};
-use crate::rdp::{launch_app as rdp_launch_app, open_vnc_console};
+use crate::rdp::{open_vnc_console, open_windows_desktop};
+use crate::resources::cpu::apply_live_cpu_priority;
 use crate::specs::{
     get_disk_space_gb, get_host_specs, get_memory_info, is_path_writable, DiskSpaceInfo,
     HostSpecs, MemoryInfo,
@@ -35,7 +35,14 @@ pub struct VmStateSnapshot {
     pub is_online: bool,
     pub rdp_connected: bool,
     pub metrics: Metrics,
-    pub is_updating_guest_server: bool,
+    pub host_ram_rss_mb: u64,
+    pub ram_actual_mb: u64,
+    pub ram_ceiling_mb: u64,
+    pub balloon_active: bool,
+    pub disk_host_actual_mb: u64,
+    pub disk_virtual_ceiling_mb: u64,
+    pub active_cpu_threads: u32,
+    pub shared_gpu_active: bool,
 }
 
 #[tauri::command]
@@ -97,9 +104,12 @@ pub async fn save_config_cmd(
     state: State<'_, AppState>,
     new_config: AppConfig,
 ) -> Result<(), String> {
+    let priority = new_config.vm.cpu_priority;
     save_config(&new_config)?;
     let mut guard = state.config.write().await;
     *guard = new_config;
+    drop(guard);
+    let _ = tokio::task::spawn_blocking(move || apply_live_cpu_priority(priority)).await;
     Ok(())
 }
 
@@ -160,6 +170,14 @@ pub async fn unpause_vm_cmd(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_windows_desktop_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.read().await.clone();
+    tokio::task::spawn_blocking(move || open_windows_desktop(&cfg))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn open_vm_console_cmd() -> Result<(), String> {
     tokio::task::spawn_blocking(open_vnc_console)
         .await
@@ -183,85 +201,65 @@ pub async fn reset_winboat_cmd(state: State<'_, AppState>) -> Result<(), String>
 #[tauri::command]
 pub async fn get_gpu_overview_cmd(state: State<'_, AppState>) -> Result<GpuOverview, String> {
     let cfg = state.config.read().await.clone();
-    Ok(tokio::task::spawn_blocking(move || get_gpu_overview(&cfg))
+    tokio::task::spawn_blocking(move || get_gpu_overview(&cfg))
         .await
-        .map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn switch_supergfx_mode_cmd(mode: String) -> Result<SwitchModeResult, String> {
-    let parsed = GfxMode::parse(&mode);
-    Ok(tokio::task::spawn_blocking(move || switch_mode(parsed))
-        .await
-        .map_err(|e| e.to_string())?)
-}
-
-#[tauri::command]
-pub async fn fix_vfio_permissions_cmd(group: i32) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || grant_vfio_device_access(group))
+pub async fn install_shared_gpu_runtime_cmd(app: AppHandle) -> Result<SharedGpuRuntime, String> {
+    tokio::task::spawn_blocking(move || install_shared_gpu_runtime(Some(&app)))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_recommended_supergfxd_conf_cmd() -> String {
-    recommended_supergfxd_conf()
+pub async fn build_guest_drivers_iso_cmd() -> Result<String, String> {
+    tokio::task::spawn_blocking(|| {
+        let runtime = detect_shared_gpu_runtime();
+        if !runtime.installed {
+            return Err("Install the Shared GPU runtime first.".to_string());
+        }
+        let gpus = enumerate_host_gpus();
+        let path = build_guest_drivers_iso(&runtime, &gpus, &drivers_iso_path())?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn get_apps_cmd(
+pub async fn set_cpu_priority_cmd(
     state: State<'_, AppState>,
-    presets: Vec<WinApp>,
-) -> Result<Vec<WinApp>, String> {
-    let cfg = state.config.read().await.clone();
-    tokio::task::spawn_blocking(move || fetch_guest_apps_sync(&cfg, presets))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn launch_app_cmd(state: State<'_, AppState>, app: WinApp) -> Result<(), String> {
-    let cfg = state.config.read().await.clone();
-    increment_app_usage(&app.name);
-    tokio::task::spawn_blocking(move || rdp_launch_app(&app, &cfg))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn add_custom_app_cmd(state: State<'_, AppState>, app: WinApp) -> Result<(), String> {
-    let mut cfg = state.config.write().await;
-    guest_add_custom_app(&mut cfg, app)
-}
-
-#[tauri::command]
-pub async fn update_custom_app_cmd(
-    state: State<'_, AppState>,
-    old_name: String,
-    updated: WinApp,
+    priority: CpuPriority,
 ) -> Result<(), String> {
-    let mut cfg = state.config.write().await;
-    guest_update_custom_app(&mut cfg, &old_name, updated)
-}
-
-#[tauri::command]
-pub async fn remove_custom_app_cmd(state: State<'_, AppState>, name: String) -> Result<(), String> {
-    let mut cfg = state.config.write().await;
-    guest_remove_custom_app(&mut cfg, &name)
-}
-
-#[tauri::command]
-pub async fn fetch_app_icon_cmd(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || fetch_app_icon_sync(&path))
+    {
+        let mut cfg = state.config.write().await;
+        cfg.vm.cpu_priority = priority;
+        save_config(&cfg)?;
+    }
+    tokio::task::spawn_blocking(move || apply_live_cpu_priority(priority))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn resize_icon_file_cmd(file_path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || resize_icon_to_base64_png(&file_path))
+pub async fn reclaim_disk_space_cmd() -> Result<String, String> {
+    tokio::task::spawn_blocking(guest_trim_storage_sync)
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn expand_disk_ceiling_cmd(
+    state: State<'_, AppState>,
+    add_gb: u32,
+) -> Result<u32, String> {
+    let mut cfg = state.config.read().await.clone();
+    let new_gb = state.qemu.expand_disk(&mut cfg, add_gb.max(16)).await?;
+    let mut guard = state.config.write().await;
+    guard.vm.disk_space_gb = new_gb;
+    Ok(new_gb)
 }
 
 #[tauri::command]

@@ -1,13 +1,63 @@
 <template>
     <div class="flex flex-col gap-10 overflow-x-hidden pb-12" :class="{ hidden: !maxNumCores }">
-        <!-- VM Hardware -->
+        <!-- Dynamic Host-Shared Resources -->
         <div>
-            <x-label class="mb-4 text-neutral-300">Virtual Machine (QEMU/KVM)</x-label>
+            <x-label class="mb-4 text-neutral-300">Dynamic Host-Shared Resources (QEMU/KVM)</x-label>
             <div class="flex flex-col gap-4">
                 <ConfigCard
+                    icon="solar:cpu-bold"
+                    title="Dynamic CPU Sharing"
+                    :desc="`Expose all ${logicalCpus} host logical threads via KVM scheduler with no core pinning`"
+                    type="switch"
+                    v-model:value="wbConfig.config.vm.dynamicCpu"
+                />
+
+                <ConfigCard
+                    icon="mdi:speedometer"
+                    title="CPU Priority (Live)"
+                    desc="Host cgroup CPU weight applied live via systemd user scope (no restart needed)"
+                    type="dropdown"
+                    :options="['low', 'balanced', 'high']"
+                    v-model:value="wbConfig.config.vm.cpuPriority"
+                />
+
+                <ConfigCard
+                    v-if="!wbConfig.config.vm.dynamicCpu"
+                    icon="solar:cpu-bold"
+                    title="Fixed CPU Cores"
+                    desc="Manual CPU core count allocated to the Windows VM"
+                    type="number"
+                    unit="Cores"
+                    :min="2"
+                    :max="logicalCpus"
+                    v-model:value="wbConfig.config.vm.cpuCores"
+                />
+
+                <ConfigCard
                     icon="game-icons:ram"
-                    title="RAM Allocation"
-                    desc="How many gigabytes of RAM are allocated to the Windows virtual machine"
+                    title="Dynamic Memory (Balloon + Free-Page Reporting)"
+                    desc="Shares host RAM via memfd + virtio-balloon; expands on demand and returns idle RAM to Linux"
+                    type="switch"
+                    v-model:value="wbConfig.config.vm.dynamicMemory"
+                />
+
+                <ConfigCard
+                    v-if="wbConfig.config.vm.dynamicMemory"
+                    icon="mdi:arrow-collapse-down"
+                    title="Minimum RAM Floor"
+                    desc="Never shrink Windows below this amount under host memory pressure"
+                    type="number"
+                    unit="GB"
+                    :min="MIN_VM_RAM_GB"
+                    :max="maxRamGb"
+                    v-model:value="wbConfig.config.vm.ramMinGb"
+                />
+
+                <ConfigCard
+                    v-else
+                    icon="game-icons:ram"
+                    title="Fixed RAM Allocation"
+                    desc="Static gigabytes of RAM allocated to the Windows VM"
                     type="number"
                     unit="GB"
                     :min="MIN_VM_RAM_GB"
@@ -16,14 +66,29 @@
                 />
 
                 <ConfigCard
-                    icon="solar:cpu-bold"
-                    title="CPU Cores"
-                    desc="How many CPU Cores are allocated to the Windows virtual machine"
-                    type="number"
-                    unit="Cores"
-                    :min="2"
-                    :max="maxNumCores"
-                    v-model:value="wbConfig.config.vm.cpuCores"
+                    icon="carbon:vmdk-disk"
+                    title="Dynamic Thin-Provisioned Storage"
+                    desc="Sparse qcow2 with discard/unmap & zero detection — grows only as Windows writes data"
+                    type="switch"
+                    v-model:value="wbConfig.config.vm.dynamicStorage"
+                />
+
+                <ConfigCard
+                    v-if="wbConfig.config.vm.dynamicStorage"
+                    icon="mdi:arrow-expand-horizontal"
+                    title="Auto-Grow Disk Ceiling"
+                    desc="Automatically add +64 GB to the virtual disk ceiling when C: reaches 90% full"
+                    type="switch"
+                    v-model:value="wbConfig.config.vm.autoGrowDisk"
+                />
+
+                <ConfigCard
+                    icon="mdi:harddisk"
+                    title="Disk Controller Bus"
+                    desc="Keep 'auto' to preserve existing VM boot compatibility (NVMe for fresh installs)"
+                    type="dropdown"
+                    :options="['auto', 'nvme', 'virtioblk', 'ahci']"
+                    v-model:value="wbConfig.config.vm.diskBus"
                 />
 
                 <ConfigCard
@@ -52,26 +117,9 @@
                 </ConfigCard>
 
                 <ConfigCard
-                    icon="mdi:harddisk"
-                    title="VirtIO Storage & Network"
-                    desc="Enable VirtIO disk and NIC drivers (enable only after VirtIO drivers are installed in Windows)"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.useVirtio"
-                />
-
-                <ConfigCard
-                    icon="mdi:monitor"
-                    title="Virtual Display Adapter"
-                    desc="Virtual VGA device alongside or without GPU passthrough"
-                    type="dropdown"
-                    :options="['virtio', 'std', 'none']"
-                    v-model:value="wbConfig.config.vm.displayAdapter"
-                />
-
-                <ConfigCard
                     icon="mdi:remote-desktop"
                     title="VNC Console (127.0.0.1:5900)"
-                    desc="Expose local VNC console for installer/recovery access"
+                    desc="Expose local VNC console for direct viewing, installer, and recovery"
                     type="switch"
                     v-model:value="wbConfig.config.vm.vncEnabled"
                 />
@@ -100,204 +148,123 @@
             </div>
         </div>
 
-        <!-- GPU Passthrough (NVIDIA / VFIO + supergfxctl) -->
+        <!-- Shared Dynamic GPU (accel-virt) -->
         <div>
             <div class="flex flex-row items-center justify-between mb-4">
-                <x-label class="text-neutral-300">GPU Passthrough (NVIDIA VFIO + supergfxctl)</x-label>
+                <x-label class="text-neutral-300">Shared Dynamic GPU (Zero Passthrough Lock)</x-label>
                 <x-button @click="refreshGpuOverview" class="text-xs">Refresh GPU Status</x-button>
             </div>
             <div class="flex flex-col gap-4">
                 <ConfigCard
                     icon="mdi:expansion-card"
-                    title="Enable GPU Passthrough"
-                    desc="Attach dedicated GPU via QEMU VFIO PCIe root port (auto-switches supergfxctl if enabled)"
-                    type="switch"
-                    v-model:value="wbConfig.config.gpu.enabled"
+                    title="GPU Mode"
+                    desc="'shared' shares your real host GPU simultaneously via accel-virt; 'virtual' uses QEMU software/virtio display"
+                    type="dropdown"
+                    :options="['shared', 'virtual']"
+                    v-model:value="wbConfig.config.gpu.mode"
                 />
 
                 <x-card
-                    v-if="gpuOverview"
+                    v-if="gpuOverview && wbConfig.config.gpu.mode === 'shared'"
                     class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-4"
                 >
+                    <!-- Runtime Status -->
+                    <div class="p-3 rounded-lg bg-black/25 border border-white/10 flex flex-row items-center justify-between gap-4">
+                        <div>
+                            <p class="m-0 font-semibold text-sm">
+                                Shared GPU Runtime (accel-virt):
+                                <span v-if="gpuOverview.runtime.installed" class="text-emerald-400">
+                                    Installed ({{ gpuOverview.runtime.version || gpuOverview.runtime.source }})
+                                </span>
+                                <span v-else class="text-amber-400">Not installed</span>
+                            </p>
+                            <p class="m-0 text-xs text-neutral-400">
+                                Apache-2.0 paravirtual WDDM 3.2 GPU (D3D9/11/12, Vulkan 1.3, OpenGL 4.6, OpenCL 3.0) — host keeps full GPU control.
+                            </p>
+                            <p v-if="runtimeStatusMsg" class="m-0 mt-1 text-xs text-sky-300">{{ runtimeStatusMsg }}</p>
+                        </div>
+                        <x-button :disabled="installingRuntime" @click="installGpuRuntime()">
+                            <x-label>
+                                {{ installingRuntime ? "Installing..." : gpuOverview.runtime.installed ? "Reinstall Runtime" : "Install Runtime" }}
+                            </x-label>
+                        </x-button>
+                    </div>
+
+                    <!-- Target GPU -->
                     <div class="flex flex-row items-center justify-between gap-4">
                         <div>
-                            <h2 class="text-base font-semibold m-0">Target GPU</h2>
+                            <h2 class="text-base font-semibold m-0">Host GPU</h2>
                             <p class="text-xs text-neutral-400 m-0">
-                                IOMMU: {{ gpuOverview.topology.iommuEnabled ? `Active (${gpuOverview.topology.iommuGroupCount} groups)` : "Disabled" }}
-                                · Chassis: {{ gpuOverview.topology.isLaptopChassis ? "Laptop" : "Desktop" }}
+                                Phys Bits: {{ gpuOverview.physAddressBits }} · Auto Window: {{ gpuOverview.resolvedHostWindowMib }} MiB · VRAM Reserve: {{ gpuOverview.resolvedVramReserveMib }} MiB
                             </p>
                         </div>
                         <x-select
                             class="w-96"
-                            @change="(e: any) => (wbConfig.config.gpu.pciBdf = e.detail.newValue)"
+                            @change="(e: any) => (wbConfig.config.gpu.hostGpuUuid = e.detail.newValue === 'auto' ? null : e.detail.newValue)"
                         >
                             <x-menu>
+                                <x-menuitem value="auto" :toggled="!wbConfig.config.gpu.hostGpuUuid">
+                                    <x-label>Auto (Prefer Discrete GPU)</x-label>
+                                </x-menuitem>
                                 <x-menuitem
-                                    v-for="g of gpuOverview.topology.gpus"
-                                    :key="g.primary.bdf"
-                                    :value="g.primary.bdf"
-                                    :toggled="(wbConfig.config.gpu.pciBdf || gpuOverview.selectedGpu?.primary.bdf) === g.primary.bdf"
+                                    v-for="g of gpuOverview.gpus"
+                                    :key="g.vulkanUuid || `${g.vendorIdHex}:${g.deviceIdHex}`"
+                                    :value="g.vulkanUuid || 'auto'"
+                                    :toggled="!!g.vulkanUuid && wbConfig.config.gpu.hostGpuUuid === g.vulkanUuid"
                                 >
                                     <x-label>
-                                        {{ g.primary.bdf }} — {{ g.name }} (Group {{ g.iommuGroup }}, {{ g.primary.driver || "none" }})
+                                        {{ g.name }} ({{ g.deviceType }}, {{ g.vramMib }} MiB)
                                     </x-label>
                                 </x-menuitem>
                             </x-menu>
                         </x-select>
                     </div>
 
-                    <!-- supergfxctl Status -->
-                    <div class="p-3 rounded-lg bg-black/25 border border-white/10 flex flex-col gap-2">
-                        <div class="flex flex-row items-center justify-between">
-                            <div>
-                                <p class="m-0 font-semibold text-sm">
-                                    supergfxctl:
-                                    <span v-if="!gpuOverview.supergfx.installed" class="text-amber-400">Not installed</span>
-                                    <span v-else-if="!gpuOverview.supergfx.daemonRunning" class="text-red-400">supergfxd not running</span>
-                                    <span v-else class="text-emerald-400">{{ supergfxModeLabel }}</span>
-                                </p>
-                                <p v-if="gpuOverview.supergfx.pendingAction" class="m-0 text-xs text-amber-300">
-                                    Pending: {{ gpuOverview.supergfx.pendingAction }}
-                                </p>
-                            </div>
-                            <div v-if="gpuOverview.supergfx.daemonRunning" class="flex flex-row gap-2">
-                                <x-button @click="switchSupergfx('Integrated')" :disabled="isSwitchingGpu">
-                                    Integrated
-                                </x-button>
-                                <x-button @click="switchSupergfx('Vfio')" :disabled="isSwitchingGpu">
-                                    VFIO
-                                </x-button>
-                            </div>
-                        </div>
-
-                        <p
-                            v-for="(w, i) of gpuOverview.supergfx.configAudit.warnings"
-                            :key="i"
-                            class="m-0 text-xs text-amber-300"
-                        >
-                            ⚠ {{ w }}
-                        </p>
-                        <div
-                            v-if="!gpuOverview.supergfx.configAudit.exists || gpuOverview.supergfx.configAudit.warnings.length > 0"
-                            class="mt-1"
-                        >
-                            <p class="m-0 text-xs text-neutral-400">Recommended /etc/supergfxd.conf:</p>
-                            <pre class="m-0 mt-1 p-2 rounded bg-black/40 text-[11px] text-neutral-300 overflow-x-auto">{{ gpuOverview.recommendedSupergfxdConf }}</pre>
-                        </div>
-                        <p v-if="gpuSwitchMsg" class="m-0 text-xs text-sky-300">{{ gpuSwitchMsg }}</p>
-                    </div>
-
-                    <!-- VFIO Readiness -->
-                    <div
-                        v-if="gpuOverview.vfio"
-                        class="p-3 rounded-lg bg-black/25 border border-white/10 flex flex-col gap-2"
-                    >
-                        <div class="flex flex-row items-center justify-between">
-                            <p class="m-0 font-semibold text-sm">VFIO Readiness</p>
-                            <x-button
-                                v-if="gpuOverview.vfio.groupDeviceExists && !gpuOverview.vfio.groupDeviceAccessible && gpuOverview.selectedGpu"
-                                @click="fixVfioPerms(gpuOverview.selectedGpu.iommuGroup)"
-                            >
-                                Fix /dev/vfio Permissions
-                            </x-button>
-                        </div>
-                        <div class="grid grid-cols-2 gap-1 text-xs">
-                            <span :class="gpuOverview.selectedGpu?.isolated ? 'text-emerald-400' : 'text-red-400'">
-                                {{ gpuOverview.selectedGpu?.isolated ? "✔" : "✘" }} IOMMU Group {{ gpuOverview.selectedGpu?.iommuGroup }} Isolated
-                            </span>
-                            <span :class="gpuOverview.vfio.allGroupMembersBoundToVfio ? 'text-emerald-400' : 'text-amber-300'">
-                                {{ gpuOverview.vfio.allGroupMembersBoundToVfio ? "✔" : "✘" }} Group bound to vfio-pci
-                            </span>
-                            <span :class="gpuOverview.vfio.groupDeviceAccessible ? 'text-emerald-400' : 'text-amber-300'">
-                                {{ gpuOverview.vfio.groupDeviceAccessible ? "✔" : "✘" }} {{ gpuOverview.vfio.groupDevicePath || "/dev/vfio/*" }} writable
-                            </span>
-                            <span :class="gpuOverview.vfio.memlockSufficient ? 'text-emerald-400' : 'text-amber-300'">
-                                {{ gpuOverview.vfio.memlockSufficient ? "✔" : "✘" }} RLIMIT_MEMLOCK sufficient
-                            </span>
-                        </div>
-                        <p v-for="(iss, i) of gpuOverview.vfio.issues" :key="i" class="m-0 text-xs text-amber-300">
-                            • {{ iss }}
-                        </p>
-                        <pre
-                            v-for="(cmd, i) of gpuOverview.vfio.setupCommands"
-                            :key="`cmd-${i}`"
-                            class="m-0 p-2 rounded bg-black/40 text-[11px] text-neutral-300 overflow-x-auto"
-                        >{{ cmd }}</pre>
+                    <div class="flex flex-row gap-3 items-center">
+                        <x-button @click="rebuildDriversIso()" :disabled="!gpuOverview.runtime.installed || rebuildingIso">
+                            <x-label>{{ rebuildingIso ? "Building..." : "Rebuild Driver ISO" }}</x-label>
+                        </x-button>
+                        <span class="text-xs text-neutral-400">
+                            {{ gpuOverview.driversIsoReady ? "winboat-drivers.iso ready" : "ISO not built yet" }}
+                        </span>
+                        <span v-if="isoStatusMsg" class="text-xs text-emerald-300">{{ isoStatusMsg }}</span>
                     </div>
                 </x-card>
 
-                <template v-if="wbConfig.config.gpu.enabled">
+                <template v-if="wbConfig.config.gpu.mode === 'shared'">
                     <ConfigCard
+                        v-if="hasBothIgpuAndDgpu"
                         icon="mdi:swap-horizontal"
-                        title="Auto-Switch to VFIO on VM Start"
-                        desc="Automatically switch supergfxctl from Integrated to VFIO before launching QEMU (keep off when booting directly in VFIO mode to avoid Wayland hotplug black screens)"
+                        title="Hybrid Graphics (iGPU Display + dGPU Render)"
+                        desc="Expose both integrated and discrete host GPUs simultaneously"
                         type="switch"
-                        v-model:value="wbConfig.config.gpu.autoSwitchToVfio"
+                        v-model:value="wbConfig.config.gpu.hybridMode"
                     />
                     <ConfigCard
-                        icon="mdi:backup-restore"
-                        title="Restore Integrated Mode on VM Stop"
-                        desc="Switch supergfxctl back to Integrated after QEMU shuts down"
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.restoreIntegratedOnStop"
+                        icon="mdi:memory"
+                        title="Host VRAM Reserve"
+                        desc="VRAM kept free for Linux (0 = Auto, min 1024 MiB / 12.5%)"
+                        type="number"
+                        unit="MiB"
+                        :min="0"
+                        :max="8192"
+                        :step="256"
+                        v-model:value="wbConfig.config.gpu.vramReserveMib"
                     />
                     <ConfigCard
-                        icon="mdi:eye-off"
-                        title="Hide KVM / Spoof Hyper-V Vendor ID"
-                        desc="Adds kvm=off,hv_vendor_id=WinBoat01234 to prevent NVIDIA Error 43"
+                        icon="mdi:disc"
+                        title="Attach WinBoat Driver CD"
+                        desc="Mount winboat-drivers.iso (accel-virt GPU + dynamic RAM balloon drivers) into Windows"
                         type="switch"
-                        v-model:value="wbConfig.config.gpu.hideKvm"
+                        v-model:value="wbConfig.config.gpu.attachDriversIso"
                     />
                     <ConfigCard
-                        icon="mdi:shield-off"
-                        title="Hide CPUID Hypervisor Bit (-hypervisor)"
-                        desc="Optional extra anti-VM flag if NVIDIA driver still reports Error 43"
+                        icon="mdi:check-decagram"
+                        title="Shared GPU Display Active (Driver Installed)"
+                        desc="Turn ON only after running install-drivers.bat inside Windows and rebooting (prevents black screen before avgpu.sys is installed)"
                         type="switch"
-                        v-model:value="wbConfig.config.gpu.hideHypervisorBit"
+                        v-model:value="wbConfig.config.gpu.driverInstalled"
                     />
-                    <ConfigCard
-                        icon="mdi:battery-charging"
-                        title="Inject ACPI Battery SSDT (Laptop dGPU)"
-                        desc="Injects virtual PNP0C0A battery SSDT required by RTX 4060 Mobile drivers"
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.injectAcpiBattery"
-                    />
-                    <ConfigCard
-                        icon="mdi:file-code"
-                        title="Custom ACPI Table (.aml) (Optional)"
-                        type="custom"
-                    >
-                        <template #desc>
-                            <span class="font-mono text-xs">{{ wbConfig.config.gpu.customAcpiTablePath || "None (built-in battery SSDT)" }}</span>
-                        </template>
-                        <div class="flex flex-row gap-2">
-                            <x-button @click="pickAcpiTable">Select .aml</x-button>
-                            <x-button v-if="wbConfig.config.gpu.customAcpiTablePath" @click="wbConfig.config.gpu.customAcpiTablePath = null">Clear</x-button>
-                        </div>
-                    </ConfigCard>
-                    <ConfigCard
-                        icon="mdi:chip"
-                        title="vBIOS ROM File (Optional)"
-                        type="custom"
-                    >
-                        <template #desc>
-                            <span class="font-mono text-xs">{{ wbConfig.config.gpu.vbiosRomPath || "None (auto)" }}</span>
-                        </template>
-                        <div class="flex flex-row gap-2">
-                            <x-button @click="pickVbios">Select .rom</x-button>
-                            <x-button v-if="wbConfig.config.gpu.vbiosRomPath" @click="wbConfig.config.gpu.vbiosRomPath = null">Clear</x-button>
-                        </div>
-                    </ConfigCard>
-                    <ConfigCard
-                        icon="mdi:monitor-off"
-                        title="Disable Virtual VGA When GPU Active"
-                        desc="Leave off until NVIDIA driver + Virtual Display Driver + RDP GPU policies are verified"
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.disableVirtualDisplayWhenPassthrough"
-                    />
-                    <x-card class="p-3 my-0 bg-sky-950/30 border border-sky-400/20 text-xs text-sky-200">
-                        WinBoat pre-configures RDP GPU acceleration policies (<code>bEnumerateHWBeforeSW</code>, <code>AVCHardwareEncodePreferred</code>, <code>AVC444ModePreferred</code>), zero-lag QEMU audio (<code>/audio-mode:1</code>), and Win11 24H2 SMB guest auth (<code>\\10.0.2.4\qemu</code> / <code>Z:</code>) in <code>guest_server/</code>. If headless NVIDIA mobile drivers need an active display head, install a Windows Virtual Display Driver (such as <code>Virtual-Display-Driver</code> / <code>IddSampleDriver</code>) inside the guest.
-                    </x-card>
                 </template>
             </div>
         </div>
@@ -335,28 +302,18 @@
             </x-card>
         </div>
 
-        <!-- General & FreeRDP -->
+        <!-- Desktop Display & FreeRDP -->
         <div>
-            <x-label class="mb-4 text-neutral-300">General & FreeRDP</x-label>
+            <x-label class="mb-4 text-neutral-300">Desktop Display &amp; FreeRDP</x-label>
             <div class="flex flex-col gap-4">
                 <ConfigCard
                     icon="uil:scaling-right"
                     title="Display Scaling"
-                    desc="Controls how large the display scaling is."
+                    desc="Controls Windows Desktop RDP display scaling"
                     type="dropdown"
                     unit="%"
                     :options="[100, 140, 180]"
                     v-model:value="wbConfig.config.rdp.scale"
-                />
-                <ConfigCard
-                    icon="uil:apps"
-                    title="Application Scaling"
-                    desc="Controls how large RemoteApp scaling is."
-                    type="number"
-                    :step="10"
-                    :min="100"
-                    :max="500"
-                    v-model:value="wbConfig.config.rdp.scaleDesktop"
                 />
                 <ConfigCard
                     icon="uil:monitor"
@@ -440,7 +397,7 @@
                 :disabled="isResettingWinboat"
             >
                 <Icon icon="mdi:bomb" class="size-7"></Icon>
-                <span v-if="resetQuestionCounter === 0">Reset Winboat & Remove VM</span>
+                <span v-if="resetQuestionCounter === 0">Reset Winboat &amp; Remove VM</span>
                 <span v-else-if="resetQuestionCounter === 1">Are you sure? This deletes the VM disk.</span>
                 <span v-else-if="resetQuestionCounter === 2">Final check: click again to confirm.</span>
                 <span v-else>Resetting Winboat...</span>
@@ -451,7 +408,7 @@
 
 <script setup lang="ts">
 import ConfigCard from "../components/ConfigCard.vue";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "@iconify/vue";
 import { Winboat } from "../lib/winboat";
@@ -463,23 +420,29 @@ import { MIN_VM_RAM_GB, RECOMMENDED_VM_RAM_GB } from "../lib/constants";
 const wbConfig = WinboatConfig.getInstance();
 const winboat = Winboat.getInstance();
 const maxNumCores = ref(0);
+const logicalCpus = ref(0);
 const maxRamGb = ref(0);
 const smbdInstalled = ref(true);
 const isSaving = ref(false);
 const saveNotice = ref("");
 const saveError = ref("");
 const gpuOverview = ref<GpuOverview | null>(null);
-const isSwitchingGpu = ref(false);
-const gpuSwitchMsg = ref("");
+const installingRuntime = ref(false);
+const runtimeStatusMsg = ref("");
+const rebuildingIso = ref(false);
+const isoStatusMsg = ref("");
 const hostUsb = ref<HostUsbDevice[]>([]);
 const selectedUsbKey = ref("");
 const resetQuestionCounter = ref(0);
 const isResettingWinboat = ref(false);
+let unlistenRuntime: (() => void) | null = null;
 
-const supergfxModeLabel = computed(() => {
-    const m = gpuOverview.value?.supergfx.currentMode;
-    if (!m) return "Unknown";
-    return typeof m === "string" ? m : m.Unknown;
+const hasBothIgpuAndDgpu = computed(() => {
+    const gpus = gpuOverview.value?.gpus ?? [];
+    return (
+        gpus.some(g => g.deviceType === "integrated") &&
+        gpus.some(g => g.deviceType === "discrete")
+    );
 });
 
 const availableUsbDevices = computed(() =>
@@ -493,10 +456,16 @@ const availableUsbDevices = computed(() =>
 
 const errors = computed(() => {
     const list: string[] = [];
-    if (wbConfig.config.vm.cpuCores < 2 || wbConfig.config.vm.cpuCores > maxNumCores.value) {
-        list.push(`CPU cores must be between 2 and ${maxNumCores.value}`);
+    if (
+        !wbConfig.config.vm.dynamicCpu &&
+        (wbConfig.config.vm.cpuCores < 2 || wbConfig.config.vm.cpuCores > logicalCpus.value)
+    ) {
+        list.push(`CPU cores must be between 2 and ${logicalCpus.value}`);
     }
-    if (wbConfig.config.vm.ramGb < MIN_VM_RAM_GB || wbConfig.config.vm.ramGb > maxRamGb.value) {
+    if (
+        !wbConfig.config.vm.dynamicMemory &&
+        (wbConfig.config.vm.ramGb < MIN_VM_RAM_GB || wbConfig.config.vm.ramGb > maxRamGb.value)
+    ) {
         list.push(`RAM must be between ${MIN_VM_RAM_GB} and ${Math.floor(maxRamGb.value)} GB`);
     }
     return list;
@@ -504,7 +473,7 @@ const errors = computed(() => {
 
 const warnings = computed(() => {
     const list: string[] = [];
-    if (wbConfig.config.vm.ramGb < RECOMMENDED_VM_RAM_GB) {
+    if (!wbConfig.config.vm.dynamicMemory && wbConfig.config.vm.ramGb < RECOMMENDED_VM_RAM_GB) {
         list.push(`Allocating less than ${RECOMMENDED_VM_RAM_GB} GB RAM may limit Windows performance`);
     }
     if (wbConfig.config.vm.sharedFolderEnabled && !smbdInstalled.value) {
@@ -517,10 +486,18 @@ onMounted(async () => {
     await winboat.init();
     const specs = await api.getHostSpecs();
     maxNumCores.value = specs.cpuCores;
+    logicalCpus.value = specs.logicalCpus || specs.cpuCores;
     maxRamGb.value = Math.floor(specs.ramGb);
     smbdInstalled.value = specs.smbdInstalled;
     await refreshGpuOverview();
     await refreshUsbDevices();
+    unlistenRuntime = await api.onGpuRuntimeProgress(ev => {
+        runtimeStatusMsg.value = `${ev.stage}: ${ev.message}`;
+    });
+});
+
+onUnmounted(() => {
+    if (unlistenRuntime) unlistenRuntime();
 });
 
 async function saveAll() {
@@ -531,7 +508,7 @@ async function saveAll() {
         await wbConfig.save();
         saveNotice.value =
             winboat.vmStatus.value === "Running"
-                ? "Saved. Restart VM to apply QEMU/GPU hardware changes."
+                ? "Saved. CPU priority applied live; restart VM for hardware/GPU changes."
                 : "Configuration saved.";
     } catch (e) {
         saveError.value = String(e);
@@ -545,35 +522,36 @@ async function selectSharedFolder() {
     if (dir) wbConfig.config.vm.sharedFolderPath = dir;
 }
 
-async function pickVbios() {
-    const file = await api.pickFile("Select GPU vBIOS ROM", [{ name: "ROM", extensions: ["rom", "bin"] }]);
-    if (file) wbConfig.config.gpu.vbiosRomPath = file;
-}
-
-async function pickAcpiTable() {
-    const file = await api.pickFile("Select Custom ACPI Table", [{ name: "ACPI AML", extensions: ["aml"] }]);
-    if (file) wbConfig.config.gpu.customAcpiTablePath = file;
-}
-
 async function refreshGpuOverview() {
     gpuOverview.value = await api.getGpuOverview();
 }
 
-async function switchSupergfx(mode: string) {
-    isSwitchingGpu.value = true;
-    gpuSwitchMsg.value = "";
+async function installGpuRuntime() {
+    installingRuntime.value = true;
+    runtimeStatusMsg.value = "Starting download...";
     try {
-        const res = await api.switchSupergfxMode(mode);
-        gpuSwitchMsg.value = res.message;
+        await api.installSharedGpuRuntime();
         await refreshGpuOverview();
+        runtimeStatusMsg.value = "Shared GPU runtime installed and verified!";
+    } catch (e) {
+        runtimeStatusMsg.value = `Error: ${String(e)}`;
     } finally {
-        isSwitchingGpu.value = false;
+        installingRuntime.value = false;
     }
 }
 
-async function fixVfioPerms(group: number) {
-    gpuSwitchMsg.value = await api.fixVfioPermissions(group);
-    await refreshGpuOverview();
+async function rebuildDriversIso() {
+    rebuildingIso.value = true;
+    isoStatusMsg.value = "";
+    try {
+        await api.buildGuestDriversIso();
+        await refreshGpuOverview();
+        isoStatusMsg.value = "Driver ISO rebuilt.";
+    } catch (e) {
+        isoStatusMsg.value = `Error: ${String(e)}`;
+    } finally {
+        rebuildingIso.value = false;
+    }
 }
 
 async function refreshUsbDevices() {

@@ -5,15 +5,52 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-use crate::constants::{config_path, lock_path, winboat_dir};
+use crate::constants::{config_path, lock_path, winboat_dir, DEFAULT_DYNAMIC_DISK_GB, MIN_DYNAMIC_RAM_GB};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DisplayAdapter {
     #[default]
     Virtio,
     Std,
     None,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuPriority {
+    Low,
+    #[default]
+    Balanced,
+    High,
+}
+
+impl CpuPriority {
+    pub fn systemd_weight(&self) -> u32 {
+        match self {
+            CpuPriority::Low => 50,
+            CpuPriority::Balanced => 100,
+            CpuPriority::High => 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskBus {
+    #[default]
+    Auto,
+    Nvme,
+    VirtioBlk,
+    Ahci,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuMode {
+    #[default]
+    Shared,
+    Virtual,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -42,44 +79,102 @@ pub struct UsbPassthroughConfig {
     pub product: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "PascalCase")]
-pub struct WinApp {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    pub name: String,
-    pub path: String,
-    pub args: String,
-    pub icon: String,
-    pub source: String,
-    #[serde(default)]
-    pub usage: Option<u64>,
+fn default_true() -> bool {
+    true
+}
+
+fn default_disk_format() -> String {
+    "qcow2".to_string()
+}
+
+fn default_windows_version() -> String {
+    "11".to_string()
+}
+
+fn default_windows_language() -> String {
+    "English".to_string()
+}
+
+fn default_cpu_cores() -> u32 {
+    4
+}
+
+fn default_ram_gb() -> u32 {
+    8
+}
+
+fn default_ram_min_gb() -> u32 {
+    MIN_DYNAMIC_RAM_GB
+}
+
+fn default_disk_space_gb() -> u32 {
+    DEFAULT_DYNAMIC_DISK_GB
+}
+
+fn default_username() -> String {
+    "winboat".to_string()
+}
+
+fn default_rdp_scale() -> u32 {
+    100
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VmConfig {
+    #[serde(default)]
     pub installed: bool,
+    #[serde(default)]
     pub install_folder: String,
+    #[serde(default)]
     pub disk_path: String,
+    #[serde(default = "default_disk_format")]
     pub disk_format: String,
+    #[serde(default = "default_windows_version")]
     pub windows_version: String,
+    #[serde(default = "default_windows_language")]
     pub windows_language: String,
+    #[serde(default = "default_true")]
+    pub dynamic_cpu: bool,
+    #[serde(default)]
+    pub cpu_priority: CpuPriority,
+    #[serde(default = "default_cpu_cores")]
     pub cpu_cores: u32,
+    #[serde(default = "default_true")]
+    pub dynamic_memory: bool,
+    #[serde(default = "default_ram_min_gb")]
+    pub ram_min_gb: u32,
+    #[serde(default = "default_ram_gb")]
     pub ram_gb: u32,
+    #[serde(default = "default_true")]
+    pub dynamic_storage: bool,
+    #[serde(default = "default_disk_space_gb")]
     pub disk_space_gb: u32,
+    #[serde(default)]
+    pub disk_bus: DiskBus,
+    #[serde(default = "default_true")]
+    pub auto_grow_disk: bool,
+    #[serde(default = "default_username")]
     pub username: String,
+    #[serde(default)]
     pub password: String,
+    #[serde(default)]
     pub shared_folder_enabled: bool,
+    #[serde(default)]
     pub shared_folder_path: String,
+    #[serde(default)]
     pub use_virtio: bool,
+    #[serde(default)]
     pub display_adapter: DisplayAdapter,
+    #[serde(default = "default_true")]
     pub vnc_enabled: bool,
+    #[serde(default = "default_true")]
     pub enable_tpm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_iso_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtio_iso_path: Option<String>,
+    #[serde(default)]
     pub install_completed: bool,
     #[serde(default)]
     pub extra_qemu_args: Vec<String>,
@@ -91,13 +186,20 @@ impl Default for VmConfig {
             installed: false,
             install_folder: String::new(),
             disk_path: String::new(),
-            disk_format: "qcow2".to_string(),
-            windows_version: "11".to_string(),
-            windows_language: "English".to_string(),
-            cpu_cores: 4,
-            ram_gb: 8,
-            disk_space_gb: 64,
-            username: "winboat".to_string(),
+            disk_format: default_disk_format(),
+            windows_version: default_windows_version(),
+            windows_language: default_windows_language(),
+            dynamic_cpu: true,
+            cpu_priority: CpuPriority::Balanced,
+            cpu_cores: default_cpu_cores(),
+            dynamic_memory: true,
+            ram_min_gb: default_ram_min_gb(),
+            ram_gb: default_ram_gb(),
+            dynamic_storage: true,
+            disk_space_gb: default_disk_space_gb(),
+            disk_bus: DiskBus::Auto,
+            auto_grow_disk: true,
+            username: default_username(),
             password: String::new(),
             shared_folder_enabled: false,
             shared_folder_path: String::new(),
@@ -116,38 +218,32 @@ impl Default for VmConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuConfig {
-    pub enabled: bool,
+    #[serde(default)]
+    pub mode: GpuMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pci_bdf: Option<String>,
-    pub include_group_members: bool,
-    pub use_supergfxctl: bool,
-    pub auto_switch_to_vfio: bool,
-    pub restore_integrated_on_stop: bool,
-    pub hide_kvm: bool,
-    pub hide_hypervisor_bit: bool,
-    pub inject_acpi_battery: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom_acpi_table_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vbios_rom_path: Option<String>,
-    pub disable_virtual_display_when_passthrough: bool,
+    pub host_gpu_uuid: Option<String>,
+    #[serde(default)]
+    pub hybrid_mode: bool,
+    #[serde(default)]
+    pub vram_reserve_mib: u32,
+    #[serde(default)]
+    pub host_window_mib: u32,
+    #[serde(default)]
+    pub driver_installed: bool,
+    #[serde(default = "default_true")]
+    pub attach_drivers_iso: bool,
 }
 
 impl Default for GpuConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            pci_bdf: None,
-            include_group_members: true,
-            use_supergfxctl: true,
-            auto_switch_to_vfio: false,
-            restore_integrated_on_stop: false,
-            hide_kvm: true,
-            hide_hypervisor_bit: false,
-            inject_acpi_battery: true,
-            custom_acpi_table_path: None,
-            vbios_rom_path: None,
-            disable_virtual_display_when_passthrough: false,
+            mode: GpuMode::Shared,
+            host_gpu_uuid: None,
+            hybrid_mode: false,
+            vram_reserve_mib: 0,
+            host_window_mib: 0,
+            driver_installed: false,
+            attach_drivers_iso: true,
         }
     }
 }
@@ -155,10 +251,13 @@ impl Default for GpuConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RdpConfig {
+    #[serde(default = "default_rdp_scale")]
     pub scale: u32,
-    pub scale_desktop: u32,
+    #[serde(default)]
     pub smartcard_enabled: bool,
+    #[serde(default)]
     pub rdp_monitoring_enabled: bool,
+    #[serde(default)]
     pub multi_monitor: MultiMonitorMode,
     #[serde(default)]
     pub rdp_args: Vec<RdpArg>,
@@ -167,8 +266,7 @@ pub struct RdpConfig {
 impl Default for RdpConfig {
     fn default() -> Self {
         Self {
-            scale: 100,
-            scale_desktop: 100,
+            scale: default_rdp_scale(),
             smartcard_enabled: false,
             rdp_monitoring_enabled: false,
             multi_monitor: MultiMonitorMode::None,
@@ -189,17 +287,9 @@ pub struct AppConfig {
     #[serde(default)]
     pub passed_through_devices: Vec<UsbPassthroughConfig>,
     #[serde(default)]
-    pub custom_apps: Vec<WinApp>,
-    #[serde(default)]
     pub advanced_features: bool,
     #[serde(default)]
     pub disable_animations: bool,
-    #[serde(default = "default_sort_order")]
-    pub apps_sort_order: String,
-}
-
-fn default_sort_order() -> String {
-    "name".to_string()
 }
 
 impl Default for AppConfig {
@@ -209,10 +299,8 @@ impl Default for AppConfig {
             gpu: GpuConfig::default(),
             rdp: RdpConfig::default(),
             passed_through_devices: Vec::new(),
-            custom_apps: Vec::new(),
             advanced_features: false,
             disable_animations: false,
-            apps_sort_order: default_sort_order(),
         }
     }
 }
@@ -312,8 +400,13 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.vm.installed = true;
         cfg.vm.ram_gb = 12;
-        cfg.gpu.enabled = true;
-        cfg.gpu.pci_bdf = Some("0000:01:00.0".to_string());
+        cfg.vm.dynamic_cpu = true;
+        cfg.vm.cpu_priority = CpuPriority::High;
+        cfg.vm.dynamic_memory = true;
+        cfg.vm.dynamic_storage = true;
+        cfg.vm.disk_bus = DiskBus::Nvme;
+        cfg.gpu.mode = GpuMode::Shared;
+        cfg.gpu.host_gpu_uuid = Some("60270462-2264-2a5f-8f5e-06e54db2f04b".to_string());
         cfg.rdp.rdp_args = vec![
             RdpArg {
                 original: None,
@@ -331,9 +424,99 @@ mod tests {
         let loaded = load_config_from(&path);
         assert!(loaded.vm.installed);
         assert_eq!(loaded.vm.ram_gb, 12);
-        assert_eq!(loaded.gpu.pci_bdf.as_deref(), Some("0000:01:00.0"));
+        assert_eq!(loaded.vm.cpu_priority, CpuPriority::High);
+        assert_eq!(loaded.vm.disk_bus, DiskBus::Nvme);
+        assert_eq!(loaded.gpu.mode, GpuMode::Shared);
+        assert_eq!(
+            loaded.gpu.host_gpu_uuid.as_deref(),
+            Some("60270462-2264-2a5f-8f5e-06e54db2f04b")
+        );
         assert_eq!(loaded.rdp.rdp_args.len(), 1);
         assert_eq!(loaded.rdp.rdp_args[0].new_arg, "/gfx:AVC444:on");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_v095_config_migrates_without_losing_vm() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("winboat-legacy-cfg-{nonce}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("winboat.config.json");
+
+        let legacy_json = r#"{
+  "vm": {
+    "installed": true,
+    "installFolder": "/home/qwerty/Downloads/winboat",
+    "diskPath": "/home/qwerty/Downloads/winboat/windows.qcow2",
+    "diskFormat": "qcow2",
+    "windowsVersion": "11l",
+    "windowsLanguage": "English",
+    "cpuCores": 8,
+    "ramGb": 6,
+    "diskSpaceGb": 64,
+    "username": "admin",
+    "password": "qqqq",
+    "sharedFolderEnabled": true,
+    "sharedFolderPath": "/home/qwerty/Downloads/GD",
+    "useVirtio": true,
+    "displayAdapter": "virtio",
+    "vncEnabled": true,
+    "enableTpm": true,
+    "virtioIsoPath": "/var/lib/libvirt/images/virtio-win.iso",
+    "installCompleted": true,
+    "extraQemuArgs": []
+  },
+  "gpu": {
+    "enabled": false,
+    "includeGroupMembers": true,
+    "useSupergfxctl": true,
+    "autoSwitchToVfio": false,
+    "restoreIntegratedOnStop": false,
+    "hideKvm": true,
+    "hideHypervisorBit": false,
+    "injectAcpiBattery": true,
+    "disableVirtualDisplayWhenPassthrough": false
+  },
+  "rdp": {
+    "scale": 100,
+    "scaleDesktop": 100,
+    "smartcardEnabled": false,
+    "rdpMonitoringEnabled": false,
+    "multiMonitor": "None",
+    "rdpArgs": [
+      { "newArg": "/audio-mode:1", "isReplacement": false }
+    ]
+  },
+  "passedThroughDevices": [],
+  "customApps": [],
+  "advancedFeatures": true,
+  "disableAnimations": false,
+  "appsSortOrder": "name"
+}"#;
+
+        fs::write(&path, legacy_json).unwrap();
+        let loaded = load_config_from(&path);
+        assert!(loaded.vm.installed);
+        assert!(loaded.vm.install_completed);
+        assert_eq!(
+            loaded.vm.disk_path,
+            "/home/qwerty/Downloads/winboat/windows.qcow2"
+        );
+        assert_eq!(loaded.vm.username, "admin");
+        assert!(loaded.vm.use_virtio);
+        assert!(loaded.vm.shared_folder_enabled);
+        assert!(loaded.vm.dynamic_cpu);
+        assert!(loaded.vm.dynamic_memory);
+        assert!(loaded.vm.dynamic_storage);
+        assert_eq!(loaded.vm.disk_bus, DiskBus::Auto);
+        assert_eq!(loaded.gpu.mode, GpuMode::Shared);
+        assert!(!loaded.gpu.driver_installed);
+        assert!(loaded.gpu.attach_drivers_iso);
+        assert_eq!(loaded.rdp.rdp_args.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

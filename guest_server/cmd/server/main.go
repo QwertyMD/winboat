@@ -45,17 +45,6 @@ type RDPStatusResponse struct {
 	RdpConnection bool `json:"rdpConnected"`
 }
 
-func getApps(w http.ResponseWriter, r *http.Request) {
-	output, err := executePowerShellScript(".\\scripts\\apps.ps1", true)
-	if err != nil {
-		http.Error(w, "Failed to execute script: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	w.Write(output)
-}
-
 func getHealth(w http.ResponseWriter, r *http.Request) {
 	response := map[string]string{"status": "ok"}
 	w.Header().Set("Content-Type", "application/json")
@@ -117,10 +106,9 @@ func getRdpConnectedStatus(w http.ResponseWriter, r *http.Request) {
 	cmd := exec.Command("quser.exe")
 	output, err := cmd.Output()
 	if err != nil {
-		http.Error(w, "Failed to execute script: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to execute quser.exe: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// TODO: Check for VNC sessions.
 	hasRdpSession := strings.Contains(strings.ToLower(string(output)), "active") &&
 		strings.Contains(strings.ToLower(string(output)), "rdp")
 
@@ -128,37 +116,35 @@ func getRdpConnectedStatus(w http.ResponseWriter, r *http.Request) {
 		RdpConnection: hasRdpSession,
 	}
 
-	jsonResponse, err := json.Marshal(response)
-	if err != nil {
-		http.Error(w, "Failed to marshal JSON response: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write(jsonResponse)
+	json.NewEncoder(w).Encode(response)
 }
 
-func getIcon(w http.ResponseWriter, r *http.Request) {
-	path := r.PostFormValue("path")
-	if path == "" {
-		http.Error(w, "path is required", http.StatusBadRequest)
-		return
-	}
-	if !isSafeIconPath(path) {
-		http.Error(w, "invalid path", http.StatusBadRequest)
-		return
-	}
-
-	output, err := executePowerShellScript("scripts\\get-icon.ps1", false, "-path", path)
+func trimStorage(w http.ResponseWriter, r *http.Request) {
+	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+		"Optimize-Volume -DriveLetter C -ReTrim -Verbose")
+	output, err := cmd.CombinedOutput()
 	if err != nil {
-		http.Error(w, "Failed to execute script: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "TRIM failed: "+string(output)+" ("+err.Error()+")", http.StatusInternalServerError)
 		return
 	}
-
-	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	w.Write(output)
+	w.Write([]byte("ReTrim completed on C:. Unused blocks returned to host."))
+}
+
+func extendStorage(w http.ResponseWriter, r *http.Request) {
+	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+		"$s = (Get-PartitionSupportedSize -DriveLetter C).SizeMax; Resize-Partition -DriveLetter C -Size $s")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		http.Error(w, "Extend partition failed: "+string(output)+" ("+err.Error()+")", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Partition C: extended to maximum supported size."))
 }
 
 func main() {
@@ -176,12 +162,12 @@ func main() {
 	}
 
 	r := mux.NewRouter()
-	r.Handle("/apps", protected(getApps)).Methods("GET")
 	r.HandleFunc("/health", getHealth).Methods("GET")
 	r.Handle("/version", protected(getVersion)).Methods("GET")
 	r.Handle("/metrics", protected(getMetrics)).Methods("GET")
 	r.Handle("/rdp/status", protected(getRdpConnectedStatus)).Methods("GET")
-	r.Handle("/get-icon", protected(getIcon)).Methods("POST")
+	r.Handle("/storage/trim", protected(trimStorage)).Methods("POST")
+	r.Handle("/storage/extend", protected(extendStorage)).Methods("POST")
 
 	srv := &http.Server{
 		Addr:              ":7148",

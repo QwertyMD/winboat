@@ -13,9 +13,14 @@ pub const HOST_VNC_PORT: u16 = 5900;
 pub const MIN_HOST_RAM_GB: u32 = 4;
 pub const MIN_VM_RAM_GB: u32 = 2;
 pub const RECOMMENDED_VM_RAM_GB: u32 = 4;
+pub const MIN_DYNAMIC_RAM_GB: u32 = 2;
 pub const MIN_DISK_GB: u32 = 32;
+pub const DEFAULT_DYNAMIC_DISK_GB: u32 = 256;
+pub const DEFAULT_HOST_WINDOW_MIB: u32 = 4096;
 
 pub const USB_VID_BLACKLIST: &[&str] = &["1d6b:"];
+
+pub const SYSTEMD_VM_SCOPE_UNIT: &str = "winboat-vm.scope";
 
 pub fn winboat_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
@@ -34,10 +39,6 @@ pub fn config_path() -> PathBuf {
     winboat_dir().join("winboat.config.json")
 }
 
-pub fn app_usage_path() -> PathBuf {
-    winboat_dir().join("appUsage.json")
-}
-
 pub fn guest_token_path() -> PathBuf {
     winboat_dir().join("guest_token")
 }
@@ -48,6 +49,10 @@ pub fn winboat_log_path() -> PathBuf {
 
 pub fn qemu_log_path() -> PathBuf {
     winboat_dir().join("qemu.log")
+}
+
+pub fn avgpu_log_path() -> PathBuf {
+    winboat_dir().join("avgpu.log")
 }
 
 pub fn qmp_sock_path() -> PathBuf {
@@ -74,8 +79,20 @@ pub fn oem_iso_path() -> PathBuf {
     winboat_dir().join("oem.iso")
 }
 
-pub fn ssdt_battery_path() -> PathBuf {
-    winboat_dir().join("ssdt-battery.aml")
+pub fn gpu_runtime_dir() -> PathBuf {
+    winboat_dir().join("gpu-runtime")
+}
+
+pub fn shader_cache_dir() -> PathBuf {
+    winboat_dir().join("shader-cache")
+}
+
+pub fn drivers_iso_path() -> PathBuf {
+    winboat_dir().join("winboat-drivers.iso")
+}
+
+pub fn drivers_iso_root_dir() -> PathBuf {
+    winboat_dir().join("drivers_iso_root")
 }
 
 pub fn guest_api_url() -> String {

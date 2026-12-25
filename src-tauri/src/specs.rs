@@ -7,11 +7,13 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::rdp::find_freerdp;
+use crate::resources::cpu::{detect_logical_cpus, systemd_user_scope_available};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostSpecs {
     pub cpu_cores: u32,
+    pub logical_cpus: u32,
     pub ram_gb: f64,
     pub available_ram_gb: f64,
     pub kvm_enabled: bool,
@@ -24,7 +26,8 @@ pub struct HostSpecs {
     pub smbd_installed: bool,
     pub free_rdp3_installed: bool,
     pub free_rdp_command: Option<String>,
-    pub supergfxctl_installed: bool,
+    pub vulkaninfo_installed: bool,
+    pub systemd_scope_available: bool,
     pub virtio_iso_path: Option<String>,
 }
 
@@ -101,9 +104,7 @@ pub fn detect_physical_cores() -> u32 {
     if !pairs.is_empty() {
         return pairs.len() as u32;
     }
-    std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(2)
+    detect_logical_cpus().max(2)
 }
 
 pub fn detect_kvm_enabled() -> bool {
@@ -120,7 +121,7 @@ pub fn detect_kvm_enabled() -> bool {
         .is_ok()
 }
 
-pub fn find_ovmf_paths() -> (Option<String>, Option<String>) {
+pub fn find_non_secboot_ovmf_paths() -> (Option<String>, Option<String>) {
     let candidates: &[(&str, &str)] = &[
         (
             "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
@@ -151,6 +152,26 @@ pub fn find_ovmf_paths() -> (Option<String>, Option<String>) {
             "/usr/share/edk2/ovmf/OVMF_VARS.fd",
         ),
         (
+            "/run/libvirt/nix-ovmf/OVMF_CODE.fd",
+            "/run/libvirt/nix-ovmf/OVMF_VARS.fd",
+        ),
+    ];
+
+    for (code, vars) in candidates {
+        if Path::new(code).exists() && Path::new(vars).exists() {
+            return (Some((*code).to_string()), Some((*vars).to_string()));
+        }
+    }
+    (None, None)
+}
+
+pub fn find_ovmf_paths() -> (Option<String>, Option<String>) {
+    let non_sec = find_non_secboot_ovmf_paths();
+    if non_sec.0.is_some() {
+        return non_sec;
+    }
+    let fallback: &[(&str, &str)] = &[
+        (
             "/usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd",
             "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
         ),
@@ -158,13 +179,8 @@ pub fn find_ovmf_paths() -> (Option<String>, Option<String>) {
             "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd",
             "/usr/share/OVMF/OVMF_VARS_4M.fd",
         ),
-        (
-            "/run/libvirt/nix-ovmf/OVMF_CODE.fd",
-            "/run/libvirt/nix-ovmf/OVMF_VARS.fd",
-        ),
     ];
-
-    for (code, vars) in candidates {
+    for (code, vars) in fallback {
         if Path::new(code).exists() && Path::new(vars).exists() {
             return (Some((*code).to_string()), Some((*vars).to_string()));
         }
@@ -216,6 +232,7 @@ pub fn get_host_specs() -> HostSpecs {
 
     HostSpecs {
         cpu_cores: detect_physical_cores(),
+        logical_cpus: detect_logical_cpus(),
         ram_gb: mem.total_gb,
         available_ram_gb: mem.available_gb,
         kvm_enabled: detect_kvm_enabled(),
@@ -228,7 +245,8 @@ pub fn get_host_specs() -> HostSpecs {
         smbd_installed: command_exists("smbd"),
         free_rdp3_installed: freerdp.is_some(),
         free_rdp_command: freerdp.map(|f| f.display()),
-        supergfxctl_installed: command_exists("supergfxctl"),
+        vulkaninfo_installed: command_exists("vulkaninfo"),
+        systemd_scope_available: systemd_user_scope_available(),
         virtio_iso_path: find_virtio_iso_path(),
     }
 }

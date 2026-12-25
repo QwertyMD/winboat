@@ -14,22 +14,7 @@ export const MIN_HOST_RAM_GB = 4;
 export const MIN_VM_RAM_GB = 2;
 export const RECOMMENDED_VM_RAM_GB = 4;
 export const MIN_DISK_GB = 32;
-
-export const WINDOWS_LANGUAGES: Record<string, string> = {
-    "🇬🇧 English": "English",
-    "🇩🇪 German": "German",
-    "🇫🇷 French": "French",
-    "🇪🇸 Spanish": "Spanish",
-    "🇮🇹 Italian": "Italian",
-    "🇵🇹 Portuguese": "Portuguese",
-    "🇵🇱 Polish": "Polish",
-    "🇷🇺 Russian": "Russian",
-    "🇯🇵 Japanese": "Japanese",
-    "🇰🇷 Korean": "Korean",
-    "🇨🇳 Chinese": "Chinese",
-    "🇹🇷 Turkish": "Turkish",
-    "🇺🇦 Ukrainian": "Ukrainian",
-};
+export const DEFAULT_DYNAMIC_DISK_GB = 256;
 
 export const HOST_VNC_PORT = 5900;
 export const HOST_API_PORT = 47271;

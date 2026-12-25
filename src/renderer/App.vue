@@ -37,7 +37,7 @@
                     <img class="w-16 rounded-full" src="/img/pfp.svg" alt="Profile" />
                     <div>
                         <x-label class="text-lg font-semibold">{{ hostUsername }}</x-label>
-                        <x-label class="text-[0.8rem]">QEMU/KVM Host</x-label>
+                        <x-label class="text-[0.8rem]">Dynamic KVM Host</x-label>
                     </div>
                 </div>
                 <RouterLink

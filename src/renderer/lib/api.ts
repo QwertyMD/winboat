@@ -4,16 +4,17 @@ import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import type {
     AppConfig,
+    CpuPriority,
     DiskSpaceInfo,
     GpuOverview,
+    GpuRuntimeProgressEvent,
     HostSpecs,
     HostUsbDevice,
     InstallConfiguration,
     InstallProgressEvent,
     MemoryInfo,
-    SwitchModeResult,
+    SharedGpuRuntime,
     VmStateSnapshot,
-    WinApp,
 } from "../../types";
 
 export const api = {
@@ -34,22 +35,17 @@ export const api = {
     restartVm: () => invoke<string>("restart_vm_cmd"),
     pauseVm: () => invoke<void>("pause_vm_cmd"),
     unpauseVm: () => invoke<void>("unpause_vm_cmd"),
+    openWindowsDesktop: () => invoke<void>("open_windows_desktop_cmd"),
     openVmConsole: () => invoke<void>("open_vm_console_cmd"),
     resetWinboat: () => invoke<void>("reset_winboat_cmd"),
 
     getGpuOverview: () => invoke<GpuOverview>("get_gpu_overview_cmd"),
-    switchSupergfxMode: (mode: string) => invoke<SwitchModeResult>("switch_supergfx_mode_cmd", { mode }),
-    fixVfioPermissions: (group: number) => invoke<string>("fix_vfio_permissions_cmd", { group }),
-    getRecommendedSupergfxdConf: () => invoke<string>("get_recommended_supergfxd_conf_cmd"),
+    installSharedGpuRuntime: () => invoke<SharedGpuRuntime>("install_shared_gpu_runtime_cmd"),
+    buildGuestDriversIso: () => invoke<string>("build_guest_drivers_iso_cmd"),
 
-    getApps: (presets: WinApp[]) => invoke<WinApp[]>("get_apps_cmd", { presets }),
-    launchApp: (app: WinApp) => invoke<void>("launch_app_cmd", { app }),
-    addCustomApp: (app: WinApp) => invoke<void>("add_custom_app_cmd", { app }),
-    updateCustomApp: (oldName: string, updated: WinApp) =>
-        invoke<void>("update_custom_app_cmd", { oldName, updated }),
-    removeCustomApp: (name: string) => invoke<void>("remove_custom_app_cmd", { name }),
-    fetchAppIcon: (path: string) => invoke<string>("fetch_app_icon_cmd", { path }),
-    resizeIconFile: (filePath: string) => invoke<string>("resize_icon_file_cmd", { filePath }),
+    setCpuPriority: (priority: CpuPriority) => invoke<void>("set_cpu_priority_cmd", { priority }),
+    reclaimDiskSpace: () => invoke<string>("reclaim_disk_space_cmd"),
+    expandDiskCeiling: (addGb: number) => invoke<number>("expand_disk_ceiling_cmd", { addGb }),
 
     listUsbDevices: () => invoke<HostUsbDevice[]>("list_usb_devices_cmd"),
     addUsbPassthrough: (device: HostUsbDevice) => invoke<void>("add_usb_passthrough_cmd", { device }),
@@ -60,6 +56,8 @@ export const api = {
         listen<VmStateSnapshot>("vm-state-updated", event => cb(event.payload)),
     onInstallProgress: (cb: (progress: InstallProgressEvent) => void): Promise<UnlistenFn> =>
         listen<InstallProgressEvent>("install-progress", event => cb(event.payload)),
+    onGpuRuntimeProgress: (cb: (progress: GpuRuntimeProgressEvent) => void): Promise<UnlistenFn> =>
+        listen<GpuRuntimeProgressEvent>("gpu-runtime-progress", event => cb(event.payload)),
 
     pickDirectory: async (title: string, defaultPath?: string): Promise<string | null> => {
         const res = await dialogOpen({ title, directory: true, multiple: false, defaultPath });

@@ -1,4 +1,9 @@
 export type DisplayAdapter = "virtio" | "std" | "none";
+export type CpuPriority = "low" | "balanced" | "high";
+export type DiskBus = "auto" | "nvme" | "virtioblk" | "ahci";
+export type GpuMode = "shared" | "virtual";
+export type GpuVendor = "nvidia" | "amd" | "intel" | "other";
+export type GpuDeviceType = "discrete" | "integrated" | "other";
 
 export enum MultiMonitorMode {
     None = "None",
@@ -34,16 +39,6 @@ export type HostUsbDevice = {
     displayName: string;
 };
 
-export type WinApp = {
-    id?: string;
-    Name: string;
-    Path: string;
-    Args: string;
-    Icon: string;
-    Source: string;
-    Usage?: number;
-};
-
 export type VmConfig = {
     installed: boolean;
     installFolder: string;
@@ -51,9 +46,16 @@ export type VmConfig = {
     diskFormat: string;
     windowsVersion: string;
     windowsLanguage: string;
+    dynamicCpu: boolean;
+    cpuPriority: CpuPriority;
     cpuCores: number;
+    dynamicMemory: boolean;
+    ramMinGb: number;
     ramGb: number;
+    dynamicStorage: boolean;
     diskSpaceGb: number;
+    diskBus: DiskBus;
+    autoGrowDisk: boolean;
     username: string;
     password: string;
     sharedFolderEnabled: boolean;
@@ -69,23 +71,17 @@ export type VmConfig = {
 };
 
 export type GpuConfig = {
-    enabled: boolean;
-    pciBdf?: string | null;
-    includeGroupMembers: boolean;
-    useSupergfxctl: boolean;
-    autoSwitchToVfio: boolean;
-    restoreIntegratedOnStop: boolean;
-    hideKvm: boolean;
-    hideHypervisorBit: boolean;
-    injectAcpiBattery: boolean;
-    customAcpiTablePath?: string | null;
-    vbiosRomPath?: string | null;
-    disableVirtualDisplayWhenPassthrough: boolean;
+    mode: GpuMode;
+    hostGpuUuid?: string | null;
+    hybridMode: boolean;
+    vramReserveMib: number;
+    hostWindowMib: number;
+    driverInstalled: boolean;
+    attachDriversIso: boolean;
 };
 
 export type RdpConfig = {
     scale: number;
-    scaleDesktop: number;
     smartcardEnabled: boolean;
     rdpMonitoringEnabled: boolean;
     multiMonitor: MultiMonitorMode;
@@ -97,14 +93,13 @@ export type AppConfig = {
     gpu: GpuConfig;
     rdp: RdpConfig;
     passedThroughDevices: UsbPassthroughConfig[];
-    customApps: WinApp[];
     advancedFeatures: boolean;
     disableAnimations: boolean;
-    appsSortOrder: string;
 };
 
 export type HostSpecs = {
     cpuCores: number;
+    logicalCpus: number;
     ramGb: number;
     availableRamGb: number;
     kvmEnabled: boolean;
@@ -117,7 +112,8 @@ export type HostSpecs = {
     smbdInstalled: boolean;
     freeRdp3Installed: boolean;
     freeRdpCommand: string | null;
-    supergfxctlInstalled: boolean;
+    vulkaninfoInstalled: boolean;
+    systemdScopeAvailable: boolean;
     virtioIsoPath: string | null;
 };
 
@@ -153,97 +149,67 @@ export type VmStateSnapshot = {
     isOnline: boolean;
     rdpConnected: boolean;
     metrics: Metrics;
-    isUpdatingGuestServer: boolean;
+    hostRamRssMb: number;
+    ramActualMb: number;
+    ramCeilingMb: number;
+    balloonActive: boolean;
+    diskHostActualMb: number;
+    diskVirtualCeilingMb: number;
+    activeCpuThreads: number;
+    sharedGpuActive: boolean;
 };
 
-export type PciFunction = {
-    bdf: string;
-    pciClass: string;
-    vendorId: string;
-    deviceId: string;
-    subsystemVendor: string;
-    subsystemDevice: string;
-    driver: string | null;
-    iommuGroup: number;
+export type HostGpu = {
     name: string;
-    isVga: boolean;
-    isAudio: boolean;
+    vendor: GpuVendor;
+    vendorIdHex: string;
+    deviceIdHex: string;
+    deviceType: GpuDeviceType;
+    vulkanUuid: string | null;
+    driverName: string | null;
+    driverInfo: string | null;
+    vramMib: number;
+    pciBdf: string | null;
 };
 
-export type GpuDevice = {
-    primary: PciFunction;
-    vendor: "nvidia" | "intel" | "amd" | "other";
-    name: string;
-    iommuGroup: number;
-    isolated: boolean;
-    isBootVga: boolean;
-    isMobileNvidia: boolean;
-    groupMembers: PciFunction[];
-    groupBlockers: string[];
-};
-
-export type GpuTopology = {
-    iommuEnabled: boolean;
-    iommuGroupCount: number;
-    isLaptopChassis: boolean;
-    gpus: GpuDevice[];
-};
-
-export type SupergfxConfigAudit = {
-    exists: boolean;
-    vfioEnable: boolean;
-    vfioSave: boolean;
-    hotplugType: string | null;
-    alwaysReboot: boolean;
-    warnings: string[];
-};
-
-export type SupergfxStatus = {
+export type SharedGpuRuntime = {
     installed: boolean;
-    daemonRunning: boolean;
-    currentMode: string | { Unknown: string };
-    supportedModes: Array<string | { Unknown: string }>;
-    pendingMode: string | { Unknown: string } | null;
-    pendingAction: string | null;
-    powerStatus: string | null;
-    logoutRequired: boolean;
-    configAudit: SupergfxConfigAudit;
-    error: string | null;
-};
-
-export type SwitchModeResult = {
-    ok: boolean;
-    outcome: string;
-    message: string;
-    logoutRequired: boolean;
-    rebootRequired: boolean;
-};
-
-export type VfioReadiness = {
-    vfioControlExists: boolean;
-    groupDevicePath: string;
-    groupDeviceExists: boolean;
-    groupDeviceAccessible: boolean;
-    allGroupMembersBoundToVfio: boolean;
-    memlockLimitBytes: number | null;
-    memlockSufficient: boolean;
-    issues: string[];
-    setupCommands: string[];
+    source: string | null;
+    version: string | null;
+    qemuBinary: string | null;
+    qemuModuleDir: string | null;
+    qemuDataDir: string | null;
+    executorPath: string | null;
+    d3dLibDir: string | null;
+    avDriversDir: string | null;
+    balloonDriverDir: string | null;
+    vulkanLoadersDir: string | null;
+    missingItems: string[];
 };
 
 export type GpuOverview = {
-    topology: GpuTopology;
-    selectedGpu: GpuDevice | null;
-    supergfx: SupergfxStatus;
-    vfio: VfioReadiness | null;
-    recommendedSupergfxdConf: string;
+    gpus: HostGpu[];
+    selectedGpu: HostGpu | null;
+    runtime: SharedGpuRuntime;
+    resolvedVramReserveMib: number;
+    resolvedHostWindowMib: number;
+    physAddressBits: number;
+    driversIsoReady: boolean;
+};
+
+export type GpuRuntimeProgressEvent = {
+    stage: string;
+    message: string;
 };
 
 export type InstallConfiguration = {
     windowsVersion: string;
     windowsLanguage: string;
+    dynamicCpu: boolean;
     cpuCores: number;
+    dynamicMemory: boolean;
     ramGb: number;
+    dynamicStorage: boolean;
     installFolder: string;
     diskSpaceGb: number;
     username: string;

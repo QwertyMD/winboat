@@ -1,6 +1,6 @@
 {
     "name": "winboat",
-    "version": "0.9.5",
+    "version": "0.10.0",
     "description": "Windows for Penguins",
     "type": "module",
     "scripts": {

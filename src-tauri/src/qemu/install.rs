@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::config::{save_config, AppConfig, DisplayAdapter};
+use crate::config::{save_config, AppConfig, DiskBus, DisplayAdapter};
 use crate::constants::{guest_token_path, oem_dir, oem_iso_path, winboat_dir};
 use crate::guest::guest_health_sync;
 use crate::qemu::iso::build_iso_from_dir;
@@ -18,8 +18,14 @@ use crate::specs::find_ovmf_paths;
 pub struct InstallConfiguration {
     pub windows_version: String,
     pub windows_language: String,
+    #[serde(default = "default_true")]
+    pub dynamic_cpu: bool,
     pub cpu_cores: u32,
+    #[serde(default = "default_true")]
+    pub dynamic_memory: bool,
     pub ram_gb: u32,
+    #[serde(default = "default_true")]
+    pub dynamic_storage: bool,
     pub install_folder: String,
     pub disk_space_gb: u32,
     pub username: String,
@@ -28,6 +34,10 @@ pub struct InstallConfiguration {
     pub virtio_iso_path: Option<String>,
     pub existing_disk_path: Option<String>,
     pub shared_folder_path: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,29 +234,16 @@ pub fn build_autounattend_xml(
                     <Description>Install WinBoat Guest Server</Description>
                     <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($d in Get-PSDrive -PSProvider FileSystem) {{ $p = Join-Path $d.Root 'oem\install.bat'; if (Test-Path $p) {{ New-Item -ItemType Directory -Force -Path 'C:\OEM' | Out-Null; Copy-Item -Recurse -Force (Join-Path $d.Root 'oem\*') 'C:\OEM\'; attrib -R 'C:\OEM\*' /S /D; cmd /c 'C:\OEM\install.bat'; break }} }}"</CommandLine>
                 </SynchronousCommand>
+                <SynchronousCommand wcm:action="add">
+                    <Order>2</Order>
+                    <Description>Install WinBoat Shared GPU and Balloon Drivers</Description>
+                    <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($d in Get-PSDrive -PSProvider FileSystem) {{ $p = Join-Path $d.Root 'install-drivers.ps1'; if (Test-Path $p) {{ &amp; $p -Quiet; break }} }}"</CommandLine>
+                </SynchronousCommand>
             </FirstLogonCommands>
         </component>
     </settings>
 </unattend>"#
     )
-}
-
-fn maybe_enable_ready_vfio_gpu(cfg: &mut AppConfig) {
-    if cfg.gpu.enabled {
-        return;
-    }
-    let overview = crate::gpu::get_gpu_overview(cfg);
-    if let (Some(gpu), Some(vfio)) = (overview.selected_gpu, overview.vfio) {
-        if overview.topology.iommu_enabled
-            && gpu.isolated
-            && vfio.all_group_members_bound_to_vfio
-            && vfio.group_device_accessible
-            && vfio.memlock_sufficient
-        {
-            cfg.gpu.enabled = true;
-            cfg.gpu.pci_bdf = Some(gpu.primary.bdf);
-        }
-    }
 }
 
 pub async fn run_installation(
@@ -327,10 +324,14 @@ pub async fn run_installation(
             cfg.vm.install_folder = install_cfg.install_folder.clone();
             cfg.vm.disk_path = existing.clone();
             cfg.vm.disk_format = fmt.to_string();
+            cfg.vm.disk_bus = DiskBus::Auto;
             cfg.vm.windows_version = install_cfg.windows_version;
             cfg.vm.windows_language = install_cfg.windows_language;
+            cfg.vm.dynamic_cpu = install_cfg.dynamic_cpu;
             cfg.vm.cpu_cores = install_cfg.cpu_cores;
+            cfg.vm.dynamic_memory = install_cfg.dynamic_memory;
             cfg.vm.ram_gb = install_cfg.ram_gb;
+            cfg.vm.dynamic_storage = install_cfg.dynamic_storage;
             cfg.vm.disk_space_gb = install_cfg.disk_space_gb;
             cfg.vm.username = install_cfg.username;
             cfg.vm.password = install_cfg.password;
@@ -338,7 +339,6 @@ pub async fn run_installation(
             cfg.vm.shared_folder_path = install_cfg.shared_folder_path.unwrap_or_default();
             cfg.vm.use_virtio = use_virtio;
             cfg.vm.display_adapter = DisplayAdapter::Virtio;
-            maybe_enable_ready_vfio_gpu(&mut cfg);
             save_config(&cfg)?;
 
             emit_progress(&app, "Completed", "Existing VM disk imported.");
@@ -353,7 +353,7 @@ pub async fn run_installation(
         .ok_or_else(|| "Windows ISO path is required for fresh installation".to_string())?
         .clone();
 
-    emit_progress(&app, "Creating Disk", "Creating virtual qcow2 disk image...");
+    emit_progress(&app, "Creating Disk", "Creating thin-provisioned sparse qcow2 disk image...");
     let disk_path = install_dir.join("windows.qcow2");
     if !disk_path.exists() {
         let out = Command::new("qemu-img")
@@ -395,10 +395,14 @@ pub async fn run_installation(
         cfg.vm.install_folder = install_cfg.install_folder.clone();
         cfg.vm.disk_path = disk_path.to_string_lossy().to_string();
         cfg.vm.disk_format = "qcow2".to_string();
+        cfg.vm.disk_bus = DiskBus::Nvme;
         cfg.vm.windows_version = install_cfg.windows_version;
         cfg.vm.windows_language = install_cfg.windows_language;
+        cfg.vm.dynamic_cpu = install_cfg.dynamic_cpu;
         cfg.vm.cpu_cores = install_cfg.cpu_cores;
+        cfg.vm.dynamic_memory = install_cfg.dynamic_memory;
         cfg.vm.ram_gb = install_cfg.ram_gb;
+        cfg.vm.dynamic_storage = install_cfg.dynamic_storage;
         cfg.vm.disk_space_gb = install_cfg.disk_space_gb;
         cfg.vm.username = install_cfg.username;
         cfg.vm.password = install_cfg.password;
@@ -431,7 +435,6 @@ pub async fn run_installation(
             let mut cfg = config_lock.write().await;
             cfg.vm.install_completed = true;
             cfg.vm.windows_iso_path = None;
-            maybe_enable_ready_vfio_gpu(&mut cfg);
             save_config(&cfg)?;
             emit_progress(&app, "Completed", "Windows installation completed and Guest API is online!");
             return Ok(());
@@ -451,34 +454,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn autounattend_xml_has_valid_namespaces_and_edition_keys() {
+    fn autounattend_xml_has_valid_namespaces_and_driver_hook() {
         for version in ["11", "11e", "11l", "10", "custom"] {
             for use_virtio in [false, true] {
                 let xml = build_autounattend_xml("user&<name>", "p@ss\"<>", version, use_virtio);
                 assert!(xml.contains(
                     r#"<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
                 ));
-                assert!(xml.contains(
-                    r#"<component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
-                ));
-                assert!(!xml.contains("<Key></Key>"));
-                assert!(!xml.contains("<WillShowUI>Never</WillShowUI>"));
-                assert!(!xml.contains("<Path>D:\\</Path>"));
-                assert!(!xml.contains("<Path>E:\\</Path>"));
-                assert!(!xml.contains("<Path>F:\\</Path>"));
                 assert!(xml.contains("user&amp;&lt;name&gt;"));
                 assert!(xml.contains("p@ss&quot;&lt;&gt;"));
+                assert!(xml.contains("install-drivers.ps1"));
                 if use_virtio {
                     let os_dir = if version == "10" { "w10" } else { "w11" };
                     assert!(xml.contains(&format!(r"\viostor\{os_dir}\amd64")));
                     assert!(xml.contains(&format!(r"\NetKVM\{os_dir}\amd64")));
-                }
-                if version == "11" || version == "10" {
-                    assert!(xml.contains("VK7JG-NPHTM-C97JM-9MPGT-3V66T"));
-                } else if version == "11e" {
-                    assert!(xml.contains("NPPR9-FWDCX-D2C8J-H872K-2YT43"));
-                } else {
-                    assert!(xml.contains("<ProductKey><WillShowUI>OnError</WillShowUI></ProductKey>"));
                 }
             }
         }

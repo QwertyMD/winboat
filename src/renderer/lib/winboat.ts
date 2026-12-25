@@ -1,55 +1,26 @@
 import { ref, type Ref } from "vue";
-import type { Metrics, VmStatus, WinApp } from "../../types";
-import { AppIcons } from "../data/appicons";
-import { InternalApps } from "../data/internalapps";
+import type { Metrics, VmStatus } from "../../types";
 import { api } from "./api";
 import { WinboatConfig } from "./config";
-
-export const presetApps: WinApp[] = [
-    {
-        Name: "⚙️ Windows Desktop",
-        Icon: AppIcons[InternalApps.WINDOWS_DESKTOP],
-        Source: "internal",
-        Path: InternalApps.WINDOWS_DESKTOP,
-        Args: "",
-        Usage: 0,
-    },
-    {
-        Name: "⚙️ Windows Explorer",
-        Icon: AppIcons[InternalApps.WINDOWS_EXPLORER],
-        Source: "internal",
-        Path: "%windir%\\explorer.exe",
-        Args: "",
-        Usage: 0,
-    },
-    {
-        Name: "⚙️ Windows Settings",
-        Icon: AppIcons[InternalApps.WINDOWS_SETTINGS],
-        Source: "internal",
-        Path: "%windir%\\explorer.exe",
-        Args: "ms-settings:",
-        Usage: 0,
-    },
-    {
-        Name: "🖥️ VM Console (VNC)",
-        Icon: AppIcons[InternalApps.NOVNC_BROWSER],
-        Source: "internal",
-        Path: "VM_CONSOLE_VNC",
-        Args: "",
-        Usage: 0,
-    },
-];
 
 export class Winboat {
     private static instance: Winboat | null = null;
 
     isOnline: Ref<boolean> = ref(false);
-    isUpdatingGuestServer: Ref<boolean> = ref(false);
     vmStatus: Ref<VmStatus> = ref("Stopped");
     vmActionLoading: Ref<boolean> = ref(false);
     lastError: Ref<string | null> = ref(null);
     lastNotice: Ref<string | null> = ref(null);
     rdpConnected: Ref<boolean> = ref(false);
+    hostRamRssMb: Ref<number> = ref(0);
+    ramActualMb: Ref<number> = ref(0);
+    ramCeilingMb: Ref<number> = ref(0);
+    balloonActive: Ref<boolean> = ref(false);
+    diskHostActualMb: Ref<number> = ref(0);
+    diskVirtualCeilingMb: Ref<number> = ref(0);
+    activeCpuThreads: Ref<number> = ref(0);
+    sharedGpuActive: Ref<boolean> = ref(false);
+
     metrics: Ref<Metrics> = ref<Metrics>({
         cpu: { usage: 0, frequency: 0 },
         ram: { used: 0, total: 0, percentage: 0 },
@@ -80,7 +51,14 @@ export class Winboat {
         this.vmStatus.value = snapshot.status ?? "Stopped";
         this.isOnline.value = snapshot.isOnline;
         this.rdpConnected.value = snapshot.rdpConnected;
-        this.isUpdatingGuestServer.value = snapshot.isUpdatingGuestServer;
+        this.hostRamRssMb.value = snapshot.hostRamRssMb;
+        this.ramActualMb.value = snapshot.ramActualMb;
+        this.ramCeilingMb.value = snapshot.ramCeilingMb;
+        this.balloonActive.value = snapshot.balloonActive;
+        this.diskHostActualMb.value = snapshot.diskHostActualMb;
+        this.diskVirtualCeilingMb.value = snapshot.diskVirtualCeilingMb;
+        this.activeCpuThreads.value = snapshot.activeCpuThreads;
+        this.sharedGpuActive.value = snapshot.sharedGpuActive;
 
         const cur = this.metrics.value;
         const next = snapshot.metrics;
@@ -159,27 +137,22 @@ export class Winboat {
         }
     }
 
-    async getApps(): Promise<WinApp[]> {
-        return api.getApps(presetApps);
+    async openDesktop(): Promise<void> {
+        this.lastError.value = null;
+        try {
+            await api.openWindowsDesktop();
+        } catch (e) {
+            this.lastError.value = String(e);
+        }
     }
 
-    async launchApp(app: WinApp): Promise<void> {
-        await api.launchApp(app);
-    }
-
-    async addCustomApp(app: WinApp): Promise<void> {
-        await api.addCustomApp(app);
-        await WinboatConfig.getInstance().refresh();
-    }
-
-    async updateCustomApp(oldName: string, updated: WinApp): Promise<void> {
-        await api.updateCustomApp(oldName, updated);
-        await WinboatConfig.getInstance().refresh();
-    }
-
-    async removeCustomApp(app: WinApp): Promise<void> {
-        await api.removeCustomApp(app.Name);
-        await WinboatConfig.getInstance().refresh();
+    async openVnc(): Promise<void> {
+        this.lastError.value = null;
+        try {
+            await api.openVmConsole();
+        } catch (e) {
+            this.lastError.value = String(e);
+        }
     }
 
     async resetWinboat(): Promise<void> {

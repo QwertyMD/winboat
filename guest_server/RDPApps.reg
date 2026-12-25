@@ -1,12 +1,7 @@
 Windows Registry Editor Version 5.00
 
-; Disable RemoteApp allowlist so all applications can be used in Remote Desktop sessions
-[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList]
-"fDisabledAllowList"=dword:00000001
-
-; Allow unlisted programs to be run in Remote Desktop sessions
+; Hardware-accelerated Remote Desktop encoding & decoding policies
 [HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services]
-"fAllowUnlistedRemotePrograms"=dword:00000001
 "bEnumerateHWBeforeSW"=dword:00000001
 "AVCHardwareEncodePreferred"=dword:00000001
 "AVC444ModePreferred"=dword:00000001
@@ -26,7 +21,7 @@ Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon]
 "AutoAdminLogon"="0"
 
-; Always use the server's keyboard layout, TODO: Investigate
+; Always use the server's keyboard layout
 [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Keyboard Layout]
 "IgnoreRemoteKeyboardLayout"=dword:00000001
 

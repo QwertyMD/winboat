@@ -5,6 +5,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
+#[derive(Debug, Clone, Default)]
+pub struct BalloonGuestStats {
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+    pub last_update: Option<i64>,
+}
+
 pub struct QmpClient {
     reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     writer: tokio::net::unix::OwnedWriteHalf,
@@ -76,6 +84,52 @@ impl QmpClient {
     pub async fn query_status_running(&mut self) -> Result<bool, String> {
         let ret = self.execute("query-status", None).await?;
         Ok(ret.get("running").and_then(|v| v.as_bool()).unwrap_or(false))
+    }
+
+    pub async fn query_balloon(&mut self) -> Result<u64, String> {
+        let ret = self.execute("query-balloon", None).await?;
+        ret.get("actual")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing 'actual' in query-balloon response".to_string())
+    }
+
+    pub async fn set_balloon(&mut self, bytes: u64) -> Result<(), String> {
+        self.execute("balloon", Some(json!({ "value": bytes })))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn query_balloon_stats(&mut self) -> Result<BalloonGuestStats, String> {
+        let ret = self
+            .execute(
+                "qom-get",
+                Some(json!({
+                    "path": "/machine/peripheral/balloon0",
+                    "property": "guest-stats"
+                })),
+            )
+            .await?;
+        let stats = ret.get("stats");
+        let last_update = ret.get("last-update").and_then(|v| v.as_i64());
+        let get_u64 = |key: &str| -> Option<u64> {
+            let v = stats?.get(key)?.as_i64()?;
+            if v >= 0 { Some(v as u64) } else { None }
+        };
+        Ok(BalloonGuestStats {
+            total_bytes: get_u64("stat-total-memory"),
+            free_bytes: get_u64("stat-free-memory"),
+            available_bytes: get_u64("stat-available-memory"),
+            last_update,
+        })
+    }
+
+    pub async fn block_resize(&mut self, device: &str, size_bytes: u64) -> Result<(), String> {
+        self.execute(
+            "block_resize",
+            Some(json!({ "device": device, "size": size_bytes })),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn system_powerdown(&mut self) -> Result<(), String> {
@@ -168,10 +222,30 @@ mod tests {
                 .write_all(b"{\"event\":\"RESUME\"}\n{\"return\":{\"running\":true,\"status\":\"running\"}}\n")
                 .await
                 .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.contains("query-balloon"));
+            write_h
+                .write_all(b"{\"return\":{\"actual\":6442450944}}\n")
+                .await
+                .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.contains("qom-get"));
+            write_h
+                .write_all(b"{\"return\":{\"last-update\":123,\"stats\":{\"stat-total-memory\":12884901888,\"stat-free-memory\":4294967296,\"stat-available-memory\":5368709120}}}\n")
+                .await
+                .unwrap();
         });
 
         let mut client = QmpClient::connect(&sock).await.unwrap();
         assert!(client.query_status_running().await.unwrap());
+        assert_eq!(client.query_balloon().await.unwrap(), 6_442_450_944);
+        let stats = client.query_balloon_stats().await.unwrap();
+        assert_eq!(stats.available_bytes, Some(5_368_709_120));
+        assert_eq!(stats.free_bytes, Some(4_294_967_296));
         server.await.unwrap();
         let _ = std::fs::remove_file(&sock);
     }
