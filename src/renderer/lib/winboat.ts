@@ -146,10 +146,24 @@ export class Winboat {
         }
     }
 
+    async openRdp(): Promise<void> {
+        this.lastError.value = null;
+        try {
+            await api.openWindowsRdp();
+        } catch (e) {
+            this.lastError.value = String(e);
+        }
+    }
+
     async openVnc(): Promise<void> {
         this.lastError.value = null;
         try {
             await api.openVmConsole();
+            const gpu = WinboatConfig.getInstance().config.gpu;
+            if (gpu.mode === "shared" && gpu.driverInstalled && this.isOnline.value) {
+                this.lastNotice.value =
+                    "Note: QEMU VNC only displays BIOS/boot while Shared GPU Display is active (frames stay on your host GPU). Click Desktop for the live hardware-accelerated Windows screen, or turn off 'Shared GPU Display Active' for VNC Safe Mode.";
+            }
         } catch (e) {
             this.lastError.value = String(e);
         }

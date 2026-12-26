@@ -80,7 +80,47 @@ pub fn oem_iso_path() -> PathBuf {
 }
 
 pub fn gpu_runtime_dir() -> PathBuf {
-    winboat_dir().join("gpu-runtime")
+    winboat_dir().join("guesthouse-runtime")
+}
+
+pub fn guesthouse_store_dir() -> PathBuf {
+    winboat_dir().join("guesthouse-store")
+}
+
+pub fn gpupv_project_dir() -> PathBuf {
+    winboat_dir().join("gpupv")
+}
+
+pub fn gpupv_run_dir() -> PathBuf {
+    gpupv_project_dir().join("run")
+}
+
+pub fn gpupv_control_dir() -> PathBuf {
+    gpupv_project_dir().join("run-control")
+}
+
+pub fn gpupv_notes_dir() -> PathBuf {
+    gpupv_project_dir().join("run-notes")
+}
+
+pub fn gpupv_xdg_data_dir() -> PathBuf {
+    gpupv_project_dir().join("xdg-data")
+}
+
+pub fn guesthouse_machine_dir() -> PathBuf {
+    guesthouse_store_dir().join("machines").join("winboat")
+}
+
+pub fn guesthouse_machine_json_path() -> PathBuf {
+    guesthouse_machine_dir().join("machine.json")
+}
+
+pub fn gpupv_daemon_log_path() -> PathBuf {
+    winboat_dir().join("gpupv-daemon.log")
+}
+
+pub fn gpupv_daemon_pid_path() -> PathBuf {
+    winboat_dir().join("gpupv-daemon.pid")
 }
 
 pub fn shader_cache_dir() -> PathBuf {

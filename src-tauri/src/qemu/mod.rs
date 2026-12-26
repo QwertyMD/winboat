@@ -4,7 +4,10 @@ pub mod iso;
 pub mod qmp;
 
 use serde::{Deserialize, Serialize};
+use std::ffi::CString;
 use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,23 +16,88 @@ use tokio::sync::Mutex;
 
 use crate::config::{log_line, save_config, AppConfig, GpuMode};
 use crate::constants::{
-    avgpu_log_path, drivers_iso_path, oem_iso_path, qemu_log_path, qemu_pid_path, qmp_sock_path,
-    shader_cache_dir, swtpm_pid_path, winboat_dir, winboat_log_path, SYSTEMD_VM_SCOPE_UNIT,
+    drivers_iso_path, gpupv_control_dir, gpupv_daemon_log_path, gpupv_daemon_pid_path,
+    gpupv_notes_dir, gpupv_project_dir, gpupv_run_dir, guesthouse_store_dir, oem_iso_path,
+    qemu_log_path, qemu_pid_path, qmp_sock_path, swtpm_pid_path, winboat_dir, winboat_log_path,
+    SYSTEMD_VM_SCOPE_UNIT,
 };
-use crate::gpu::runtime::{build_guest_drivers_iso, detect_shared_gpu_runtime};
-use crate::gpu::vulkan::{
-    enumerate_host_gpus, resolve_host_window_mib, resolve_vram_reserve_mib, select_primary_gpu,
-    GpuDeviceType,
+use crate::gpu::runtime::{
+    build_guest_drivers_iso, detect_shared_gpu_runtime, ensure_nvidia_guest_driver,
+    probe_host_display_mode, window_base_for, write_guesthouse_machine_json,
+    write_nvidia_setup_json, GPUPV_WINDOW_GIB,
 };
+use crate::gpu::vulkan::{enumerate_host_gpus, select_primary_gpu, GpuVendor};
 use crate::guest::guest_extend_storage_sync;
-use crate::qemu::args::{build_qemu_args, QemuLaunchSpec, SharedGpuLaunchSpec};
+use crate::qemu::args::{build_qemu_args, GpuPvLaunchSpec, QemuLaunchSpec};
 use crate::qemu::qmp::QmpClient;
 use crate::resources::cpu::{
     detect_phys_address_bits, resolve_vm_cpu_count, systemd_user_scope_available,
 };
 use crate::resources::memory::{read_host_memory_mib, resolve_vm_ram_ceiling_mib};
 use crate::resources::storage::{expand_disk_offline, resolve_disk_bus};
-use crate::specs::{find_non_secboot_ovmf_paths, find_ovmf_paths};
+use crate::specs::find_ovmf_paths;
+
+const GPUPV_WINDOW_FD: RawFd = 12;
+const GPUPV_RAM_FD: RawFd = 13;
+
+struct MemfdPair {
+    window_fd: RawFd,
+    ram_fd: RawFd,
+}
+
+impl Drop for MemfdPair {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.window_fd);
+            libc::close(self.ram_fd);
+        }
+    }
+}
+
+fn create_high_memfd(name: &str, size_bytes: u64) -> Result<RawFd, String> {
+    let cname = CString::new(name).map_err(|e| format!("Invalid memfd name: {e}"))?;
+    let raw = unsafe { libc::memfd_create(cname.as_ptr(), 0) };
+    if raw < 0 {
+        return Err(format!(
+            "memfd_create({name}) failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let tr = unsafe { libc::ftruncate(raw, size_bytes as libc::off_t) };
+    if tr < 0 {
+        let err = io::Error::last_os_error();
+        unsafe { libc::close(raw) };
+        return Err(format!("ftruncate({name}, {size_bytes}) failed: {err}"));
+    }
+    // Keep parent's copy above fd 64 with CLOEXEC so child dup2 to 12/13 never clobbers the other
+    let high = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 64) };
+    let dup_err = io::Error::last_os_error();
+    unsafe { libc::close(raw) };
+    if high < 0 {
+        return Err(format!("fcntl(F_DUPFD_CLOEXEC, 64) for {name} failed: {dup_err}"));
+    }
+    Ok(high)
+}
+
+fn attach_memfds(cmd: &mut Command, window_fd: RawFd, ram_fd: RawFd) {
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(window_fd, GPUPV_WINDOW_FD) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::dup2(ram_fd, GPUPV_RAM_FD) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(GPUPV_WINDOW_FD, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(GPUPV_RAM_FD, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum VmStatus {
@@ -44,6 +112,7 @@ pub enum VmStatus {
 struct ProcHandles {
     qemu: Option<Child>,
     swtpm: Option<Child>,
+    gpupv_daemon: Option<Child>,
     last_error: Option<String>,
     shared_gpu_active: bool,
     active_cpu_threads: u32,
@@ -88,20 +157,68 @@ impl QemuManager {
 
     pub async fn runtime_flags(&self) -> (bool, u32, u64) {
         let guard = self.handles.lock().await;
+        let inferred_gpupv = guard.shared_gpu_active
+            || (Self::read_pid_alive(&gpupv_daemon_pid_path()).is_some()
+                && gpupv_run_dir().join("display.sock").exists());
         (
-            guard.shared_gpu_active,
+            inferred_gpupv,
             guard.active_cpu_threads,
             guard.ram_ceiling_mb,
         )
     }
 
-    fn tail_qemu_log() -> String {
-        let Ok(raw) = fs::read_to_string(qemu_log_path()) else {
+    fn tail_file(path: &Path, lines_count: usize) -> String {
+        let Ok(raw) = fs::read_to_string(path) else {
             return String::new();
         };
         let lines: Vec<&str> = raw.lines().collect();
-        let start = lines.len().saturating_sub(15);
+        let start = lines.len().saturating_sub(lines_count);
         lines[start..].join("\n")
+    }
+
+    fn tail_qemu_log() -> String {
+        Self::tail_file(&qemu_log_path(), 15)
+    }
+
+    fn tail_daemon_log() -> String {
+        Self::tail_file(&gpupv_daemon_log_path(), 20)
+    }
+
+    async fn stop_aux_children(guard: &mut ProcHandles) {
+        if let Some(mut daemon) = guard.gpupv_daemon.take() {
+            let _ = daemon.kill().await;
+            let _ = daemon.wait().await;
+        }
+        if let Some(mut tpm) = guard.swtpm.take() {
+            let _ = tpm.kill().await;
+            let _ = tpm.wait().await;
+        }
+        if let Some(pid) = Self::read_pid_alive(&gpupv_daemon_pid_path()) {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+        if let Some(pid) = Self::read_pid_alive(&swtpm_pid_path()) {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+        let run_dir = gpupv_run_dir();
+        for sock in [
+            "global.sock",
+            "vgpu.sock",
+            "frames.sock",
+            "qmp.sock",
+            "watch.sock",
+            "input.sock",
+            "display.sock",
+        ] {
+            let _ = fs::remove_file(run_dir.join(sock));
+        }
+        let _ = fs::remove_file(qemu_pid_path());
+        let _ = fs::remove_file(swtpm_pid_path());
+        let _ = fs::remove_file(gpupv_daemon_pid_path());
+        let _ = fs::remove_file(qmp_sock_path());
     }
 
     pub async fn get_status(&self) -> VmStatus {
@@ -112,7 +229,7 @@ impl QemuManager {
                 Ok(Some(_)) | Err(_) => {
                     guard.qemu = None;
                     guard.shared_gpu_active = false;
-                    let _ = fs::remove_file(qemu_pid_path());
+                    Self::stop_aux_children(&mut guard).await;
                 }
             }
         }
@@ -152,143 +269,194 @@ impl QemuManager {
         fs::create_dir_all(&install_dir)
             .map_err(|e| format!("Failed creating install dir: {e}"))?;
 
-        let (host_total_mib, _) = read_host_memory_mib();
-        let ram_ceiling_mib = resolve_vm_ram_ceiling_mib(&config.vm, host_total_mib);
+        let (host_total_mib, host_available_mib) = read_host_memory_mib();
+        let ram_ceiling_mib =
+            resolve_vm_ram_ceiling_mib(&config.vm, host_total_mib, host_available_mib);
+        // Guesthouse GPU-PV recommends <= 7 GiB on 15 GiB hosts so Linux keeps >= 8 GiB headroom
+        let host_total_gib = host_total_mib / 1024;
+        let gpupv_max_gib = host_total_gib
+            .saturating_sub(8)
+            .max(4)
+            .max(7.min(host_total_gib.saturating_sub(4).max(4)));
+        let gpupv_ram_gib = if config.vm.dynamic_memory {
+            (ram_ceiling_mib / 1024).clamp(4, gpupv_max_gib)
+        } else {
+            (config.vm.ram_gb.max(4) as u64).min(host_total_gib.saturating_sub(4).max(4))
+        };
         let cpu_count = resolve_vm_cpu_count(&config.vm);
         let disk_bus = resolve_disk_bus(&config.vm);
 
-        // Shared Dynamic GPU (accel-virt) setup
         let mut qemu_bin = "qemu-system-x86_64".to_string();
-        let mut qemu_envs: Vec<(String, String)> = Vec::new();
-        let mut shared_gpu_spec: Option<SharedGpuLaunchSpec> = None;
+        let mut gpupv_spec: Option<GpuPvLaunchSpec> = None;
+        let mut memfds: Option<MemfdPair> = None;
         let mut drivers_iso: Option<String> = None;
         let mut notes: Vec<String> = Vec::new();
+        let mut effective_ram_mb = ram_ceiling_mib;
 
-        if config.gpu.mode == GpuMode::Shared {
+        if config.gpu.mode == GpuMode::Shared && !install_mode {
             let runtime = detect_shared_gpu_runtime();
             if runtime.installed {
                 let gpus = enumerate_host_gpus();
                 let selected = select_primary_gpu(&gpus, config.gpu.host_gpu_uuid.as_deref());
-                let (host_gpu_arg, render_only_gpu_arg, vram_mib) = if config.gpu.hybrid_mode {
-                    let igpu = gpus.iter().find(|g| g.device_type == GpuDeviceType::Integrated);
-                    let dgpu = gpus.iter().find(|g| g.device_type == GpuDeviceType::Discrete);
-                    if let (Some(i), Some(d)) = (igpu, dgpu) {
-                        (
-                            i.vulkan_uuid.clone().unwrap_or_else(|| "auto".to_string()),
-                            d.vulkan_uuid.clone(),
-                            d.vram_mib.max(i.vram_mib),
-                        )
-                    } else {
-                        let s = selected;
-                        (
-                            s.and_then(|g| g.vulkan_uuid.clone())
-                                .unwrap_or_else(|| "auto".to_string()),
-                            None,
-                            s.map(|g| g.vram_mib).unwrap_or(4096),
-                        )
-                    }
-                } else {
-                    (
-                        selected
-                            .and_then(|g| g.vulkan_uuid.clone())
-                            .unwrap_or_else(|| "auto".to_string()),
-                        None,
-                        selected.map(|g| g.vram_mib).unwrap_or(4096),
-                    )
-                };
-
-                let phys_bits = detect_phys_address_bits();
-                let vram_reserve_mib = resolve_vram_reserve_mib(config.gpu.vram_reserve_mib, vram_mib);
-                let host_window_mib =
-                    resolve_host_window_mib(config.gpu.host_window_mib, vram_mib, phys_bits);
-
-                if config.gpu.attach_drivers_iso || !config.gpu.driver_installed {
-                    let iso_path = drivers_iso_path();
-                    if let Err(err) = build_guest_drivers_iso(&runtime, &gpus, &iso_path) {
-                        log_line(
-                            &winboat_log_path(),
-                            "WARN",
-                            &format!("Failed building guest drivers ISO: {err}"),
-                        );
-                    } else {
-                        drivers_iso = Some(iso_path.to_string_lossy().to_string());
-                    }
-                }
-
-                if let (Some(ref bin), Some(ref exec)) =
-                    (runtime.qemu_binary, runtime.executor_path)
-                {
-                    qemu_bin = bin.clone();
-                    if let Some(ref mod_dir) = runtime.qemu_module_dir {
-                        qemu_envs.push(("QEMU_MODULE_DIR".to_string(), mod_dir.clone()));
-                    }
-                    if let Some(ref d3d) = runtime.d3d_lib_dir {
-                        qemu_envs.push(("AV_D3D_PATH".to_string(), d3d.clone()));
-                    }
-                    let scache = shader_cache_dir();
-                    let _ = fs::create_dir_all(&scache);
-                    let scache_str = scache.to_string_lossy().to_string();
-                    for k in [
-                        "MESA_SHADER_CACHE_DIR",
-                        "__GL_SHADER_DISK_CACHE_PATH",
-                        "DXVK_SHADER_CACHE_PATH",
-                        "VKD3D_SHADER_CACHE_PATH",
-                        "NEO_CACHE_DIR",
-                        "AMD_COMGR_CACHE_DIR",
-                    ] {
-                        qemu_envs.push((k.to_string(), scache_str.clone()));
-                    }
-                    qemu_envs.push(("NEO_CACHE_PERSISTENT".to_string(), "1".to_string()));
-                    qemu_envs.push(("MESA_SHADER_CACHE_MAX_SIZE".to_string(), "4G".to_string()));
-                    qemu_envs.push((
-                        "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP".to_string(),
-                        "1".to_string(),
-                    ));
-
-                    shared_gpu_spec = Some(SharedGpuLaunchSpec {
-                        host_gpu_arg,
-                        executor_path: exec.clone(),
-                        qemu_data_dir: runtime.qemu_data_dir.clone(),
-                        vram_reserve_mib,
-                        host_window_mib,
-                        display_active: config.gpu.driver_installed,
-                        render_only_gpu_arg,
-                        avgpu_log_path: Some(avgpu_log_path().to_string_lossy().to_string()),
+                let nvidia_gpu = selected
+                    .filter(|g| g.vendor == GpuVendor::Nvidia && g.pci_bdf.is_some())
+                    .or_else(|| {
+                        gpus.iter()
+                            .find(|g| g.vendor == GpuVendor::Nvidia && g.pci_bdf.is_some())
                     });
 
-                    if config.gpu.driver_installed {
-                        notes.push(format!(
-                            "Shared GPU active ({}).",
-                            selected.map(|g| g.name.as_str()).unwrap_or("Auto")
-                        ));
-                    } else {
-                        notes.push(
-                            "Shared GPU attached in safe mode (run D:\\install-drivers.bat inside Windows, then enable 'Shared GPU Display Active')."
-                                .to_string(),
-                        );
+                if let (Some(gpu), Some(ref qbin), Some(ref dbin)) =
+                    (nvidia_gpu, &runtime.qemu_binary, &runtime.daemon_binary)
+                {
+                    let bdf = gpu.pci_bdf.as_deref().unwrap();
+                    let _ = ensure_nvidia_guest_driver(None)?;
+                    write_nvidia_setup_json(bdf)?;
+
+                    if config.gpu.attach_drivers_iso
+                        || !config.gpu.driver_installed
+                        || !config.gpu.display_driver_installed
+                        || !config.gpu.vendor_identity_staged
+                    {
+                        let iso_path = drivers_iso_path();
+                        match build_guest_drivers_iso(&runtime, Some(gpu), &iso_path) {
+                            Ok(_) => {
+                                drivers_iso = Some(iso_path.to_string_lossy().to_string());
+                            }
+                            Err(err) => {
+                                log_line(
+                                    &winboat_log_path(),
+                                    "WARN",
+                                    &format!("Failed building GPU-PV guest driver ISO: {err}"),
+                                );
+                            }
+                        }
                     }
+
+                    let proj_dir = gpupv_project_dir();
+                    let run_dir = gpupv_run_dir();
+                    let ctrl_dir = gpupv_control_dir();
+                    let notes_dir = gpupv_notes_dir();
+                    fs::create_dir_all(&run_dir)
+                        .map_err(|e| format!("Failed creating GPU-PV run dir: {e}"))?;
+                    fs::create_dir_all(&ctrl_dir)
+                        .map_err(|e| format!("Failed creating GPU-PV control dir: {e}"))?;
+                    fs::create_dir_all(&notes_dir)
+                        .map_err(|e| format!("Failed creating GPU-PV notes dir: {e}"))?;
+                    let global_sock = run_dir.join("global.sock");
+                    let vgpu_sock = run_dir.join("vgpu.sock");
+                    for sock in [
+                        "global.sock",
+                        "vgpu.sock",
+                        "frames.sock",
+                        "qmp.sock",
+                        "watch.sock",
+                        "input.sock",
+                        "display.sock",
+                    ] {
+                        let _ = fs::remove_file(run_dir.join(sock));
+                    }
+
+                    let window_fd = create_high_memfd("gpupv-iomem", GPUPV_WINDOW_GIB << 30)?;
+                    let ram_fd = match create_high_memfd("gpupv-ram", gpupv_ram_gib << 30) {
+                        Ok(fd) => fd,
+                        Err(e) => {
+                            unsafe { libc::close(window_fd) };
+                            return Err(e);
+                        }
+                    };
+                    memfds = Some(MemfdPair { window_fd, ram_fd });
+
+                    let dlog = OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(gpupv_daemon_log_path())
+                        .map_err(|e| format!("Failed opening gpupv-daemon.log: {e}"))?;
+                    let derr = dlog
+                        .try_clone()
+                        .map_err(|e| format!("Failed cloning daemon log fd: {e}"))?;
+
+                    let mut daemon_cmd = Command::new(dbin);
+                    daemon_cmd
+                        .arg(&proj_dir)
+                        .env("GUESTHOUSE_STORE", guesthouse_store_dir())
+                        .env("GUESTHOUSE_RAM", format!("{gpupv_ram_gib}G"))
+                        .env("GUESTHOUSE_NVIDIA_CARD", bdf)
+                        .env("GUESTHOUSE_CARD_RESERVE_MIB", "1024")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::from(dlog))
+                        .stderr(Stdio::from(derr));
+                    attach_memfds(&mut daemon_cmd, window_fd, ram_fd);
+
+                    let mut daemon_child = daemon_cmd
+                        .spawn()
+                        .map_err(|e| format!("Failed spawning guesthouse-daemon: {e}"))?;
+                    if let Some(pid) = daemon_child.id() {
+                        let _ = fs::write(gpupv_daemon_pid_path(), pid.to_string());
+                    }
+
+                    let mut socks_ready = false;
+                    for _ in 0..100 {
+                        if let Ok(Some(st)) = daemon_child.try_wait() {
+                            let tail = Self::tail_daemon_log();
+                            let _ = fs::remove_file(gpupv_daemon_pid_path());
+                            return Err(format!(
+                                "Guesthouse GPU-PV daemon exited early ({st}):\n{tail}"
+                            ));
+                        }
+                        if global_sock.exists() && vgpu_sock.exists() {
+                            socks_ready = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    if !socks_ready {
+                        let _ = daemon_child.kill().await;
+                        let _ = daemon_child.wait().await;
+                        let tail = Self::tail_daemon_log();
+                        return Err(format!(
+                            "Timed out waiting for Guesthouse GPU-PV sockets:\n{tail}"
+                        ));
+                    }
+
+                    {
+                        let mut guard = self.handles.lock().await;
+                        guard.gpupv_daemon = Some(daemon_child);
+                    }
+
+                    let phys_bits = detect_phys_address_bits();
+                    qemu_bin = qbin.clone();
+                    effective_ram_mb = gpupv_ram_gib * 1024;
+                    gpupv_spec = Some(GpuPvLaunchSpec {
+                        qemu_data_dir: runtime.qemu_data_dir.clone(),
+                        run_dir: run_dir.to_string_lossy().to_string(),
+                        global_sock: global_sock.to_string_lossy().to_string(),
+                        vgpu_sock: vgpu_sock.to_string_lossy().to_string(),
+                        window_base: window_base_for(phys_bits),
+                        window_fd: GPUPV_WINDOW_FD,
+                        ram_fd: GPUPV_RAM_FD,
+                        ram_gib: gpupv_ram_gib,
+                        nvidia_pci_identity: config.gpu.vendor_identity_staged,
+                    });
+                    notes.push(format!(
+                        "Shared GPU (Guesthouse GPU-PV) active on {} ({gpupv_ram_gib} GiB RAM, Desktop & VNC both enabled).",
+                        gpu.name
+                    ));
+                } else {
+                    notes.push(
+                        "No NVIDIA GPU found for Guesthouse GPU-PV — starting with virtual display."
+                            .to_string(),
+                    );
                 }
             } else {
                 notes.push(
-                    "Shared GPU runtime not installed yet — starting with virtual display. Install it from Home or Configuration."
+                    "Guesthouse GPU-PV runtime not installed yet — starting with virtual display. Install it from Home or Configuration."
                         .to_string(),
                 );
             }
         }
 
-        let (ovmf_code, ovmf_vars_tmpl) = if shared_gpu_spec.is_some() {
-            let ns = find_non_secboot_ovmf_paths();
-            if ns.0.is_none() {
-                return Err(
-                    "Shared Dynamic GPU (accel-virt) requires non-Secure-Boot OVMF firmware (OVMF_CODE.4m.fd / OVMF_CODE.fd) because avgpu.sys uses Windows test signing."
-                        .to_string(),
-                );
-            }
-            ns
-        } else {
-            find_ovmf_paths()
-        };
-
+        let (ovmf_code, ovmf_vars_tmpl) = find_ovmf_paths();
         let ovmf_code_path =
             ovmf_code.ok_or_else(|| "OVMF_CODE firmware not found. Install edk2-ovmf.".to_string())?;
         let ovmf_vars_path = install_dir.join("OVMF_VARS.fd");
@@ -351,20 +519,40 @@ impl QemuManager {
             None
         };
 
-        let shared_gpu_active = shared_gpu_spec.is_some();
+        let shared_gpu_active = gpupv_spec.is_some();
+        let ovmf_vars_path_str = ovmf_vars_path.to_string_lossy().to_string();
+        if shared_gpu_active {
+            let runtime = detect_shared_gpu_runtime();
+            let (screen, refresh_hz) = probe_host_display_mode(&runtime);
+            if let Err(err) = write_guesthouse_machine_json(
+                &config.vm.disk_path,
+                &ovmf_vars_path_str,
+                cpu_count,
+                gpupv_ram_gib,
+                config.vm.enable_tpm,
+                &screen,
+                refresh_hz,
+            ) {
+                log_line(
+                    &winboat_log_path(),
+                    "WARN",
+                    &format!("Failed writing Guesthouse machine.json: {err}"),
+                );
+            }
+        }
         let spec = QemuLaunchSpec {
             config: config.clone(),
             ovmf_code_path,
-            ovmf_vars_path: ovmf_vars_path.to_string_lossy().to_string(),
+            ovmf_vars_path: ovmf_vars_path_str,
             swtpm_sock_path: swtpm_sock,
             qmp_sock_path: qmp_sock.to_string_lossy().to_string(),
             oem_iso_path: oem_iso,
             drivers_iso_path: drivers_iso,
             install_mode,
-            ram_ceiling_mib,
+            ram_ceiling_mib: effective_ram_mb,
             cpu_count,
             disk_bus,
-            shared_gpu: shared_gpu_spec,
+            gpupv: gpupv_spec,
         };
 
         let args = build_qemu_args(&spec)?;
@@ -384,7 +572,8 @@ impl QemuManager {
             .try_clone()
             .map_err(|e| format!("Failed cloning log fd: {e}"))?;
 
-        let use_scope = systemd_user_scope_available();
+        // Do not wrap GPU-PV QEMU in systemd-run when passing inherited memfds via pre_exec
+        let use_scope = !shared_gpu_active && systemd_user_scope_available();
         let mut qemu_cmd = if use_scope {
             let mut c = Command::new("systemd-run");
             c.args([
@@ -409,13 +598,17 @@ impl QemuManager {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(err_file));
-        for (k, v) in qemu_envs {
-            qemu_cmd.env(k, v);
+
+        if let Some(ref fds) = memfds {
+            attach_memfds(&mut qemu_cmd, fds.window_fd, fds.ram_fd);
         }
 
         let mut child = qemu_cmd
             .spawn()
             .map_err(|e| format!("Failed spawning {qemu_bin}: {e}"))?;
+
+        // Parent no longer needs memfd handles after both daemon & QEMU spawned
+        drop(memfds);
 
         if let Some(pid) = child.id() {
             let _ = fs::write(qemu_pid_path(), pid.to_string());
@@ -428,11 +621,7 @@ impl QemuManager {
             let mut guard = self.handles.lock().await;
             guard.last_error = Some(err_msg.clone());
             guard.shared_gpu_active = false;
-            if let Some(mut tpm) = guard.swtpm.take() {
-                let _ = tpm.kill().await;
-            }
-            let _ = fs::remove_file(qemu_pid_path());
-            let _ = fs::remove_file(swtpm_pid_path());
+            Self::stop_aux_children(&mut guard).await;
             return Err(err_msg);
         }
 
@@ -440,7 +629,7 @@ impl QemuManager {
         guard.last_error = None;
         guard.shared_gpu_active = shared_gpu_active;
         guard.active_cpu_threads = cpu_count;
-        guard.ram_ceiling_mb = ram_ceiling_mib;
+        guard.ram_ceiling_mb = effective_ram_mb;
         guard.qemu = Some(child);
 
         Ok(if notes.is_empty() {
@@ -471,6 +660,7 @@ impl QemuManager {
             let mut guard = self.handles.lock().await;
             if let Some(ref mut child) = guard.qemu {
                 let _ = child.kill().await;
+                let _ = child.wait().await;
             }
             guard.qemu = None;
             guard.last_error = None;
@@ -491,19 +681,8 @@ impl QemuManager {
 
     async fn cleanup_tpm_and_pids(&self) {
         let mut guard = self.handles.lock().await;
-        if let Some(ref mut tpm) = guard.swtpm {
-            let _ = tpm.kill().await;
-        }
-        guard.swtpm = None;
         guard.shared_gpu_active = false;
-        if let Some(pid) = Self::read_pid_alive(&swtpm_pid_path()) {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
-        let _ = fs::remove_file(qemu_pid_path());
-        let _ = fs::remove_file(swtpm_pid_path());
-        let _ = fs::remove_file(qmp_sock_path());
+        Self::stop_aux_children(&mut guard).await;
     }
 
     pub async fn restart_vm(&self, config: &AppConfig) -> Result<String, String> {

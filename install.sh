@@ -32,10 +32,10 @@ Usage: install.sh [OPTIONS]
 Installs the precompiled WinBoat Linux binary release (no compilation required).
 
 Options:
-  --version <tag>   Release tag to install (default: latest, e.g. v0.10.0)
+  --version <tag>   Release tag to install (default: latest, e.g. v0.11.0)
   --tarball <path>  Install from a local winboat-linux-*.tar.gz archive
-  --deps            Install Arch/CachyOS runtime packages via pacman (includes samba, tigervnc, vulkan-tools, zstd)
-  --shared-gpu      Install the Apache-2.0 accel-virt runtime (user-local) for shared dynamic GPU without VFIO locking
+  --deps            Install Arch/CachyOS runtime packages via pacman (includes samba, tigervnc, vulkan-tools, p7zip)
+  --shared-gpu      Install the minimal Guesthouse GPU-PV runtime (user-local) for shared dynamic GPU without VFIO locking
   -h, --help        Show this help message
 EOF
             exit 0
@@ -67,7 +67,7 @@ if $INSTALL_DEPS; then
         sudo pacman -S --needed \
             webkit2gtk-4.1 gtk3 libsoup3 \
             qemu-desktop edk2-ovmf swtpm freerdp \
-            pciutils usbutils samba tigervnc vulkan-tools zstd
+            pciutils usbutils samba tigervnc vulkan-tools zstd p7zip
         if getent group kvm >/dev/null 2>&1 && ! id -nG "$USER" | grep -qw kvm; then
             echo "==> Adding $USER to kvm group..."
             sudo usermod -aG kvm "$USER"
@@ -94,34 +94,58 @@ cleanup() {
 trap cleanup EXIT
 
 if $INSTALL_SHARED_GPU; then
-    echo "==> Installing Apache-2.0 accel-virt Shared GPU runtime (from acceleration3/linux-subsystem-windows)..."
-    LSW_TAG="${WINBOAT_LSW_TAG:-v0.3.5}"
-    LSW_ARCHIVE="$TMP_DIR/lsw-${LSW_TAG}-x86_64.tar.zst"
-    LSW_URL="https://github.com/acceleration3/linux-subsystem-windows/releases/download/${LSW_TAG}/lsw-${LSW_TAG#v}-x86_64.tar.zst"
-    curl -fSL --retry 2 "$LSW_URL" -o "$LSW_ARCHIVE"
-    curl -fsSL "${LSW_URL}.sha256" -o "${LSW_ARCHIVE}.sha256" 2>/dev/null || true
-    if [[ -f "${LSW_ARCHIVE}.sha256" ]] && command -v sha256sum >/dev/null 2>&1; then
-        EXP_SHA="$(awk '{print $1}' "${LSW_ARCHIVE}.sha256")"
-        ACT_SHA="$(sha256sum "$LSW_ARCHIVE" | awk '{print $1}')"
-        if [[ "$EXP_SHA" != "$ACT_SHA" ]]; then
-            echo "SHA-256 mismatch for accel-virt runtime!" >&2
-            exit 1
+    echo "==> Installing minimal Guesthouse GPU-PV runtime (from ruxnlabs/guesthouse)..."
+    GH_TAG="${WINBOAT_GH_TAG:-v0.25.0}"
+    GH_ARCHIVE="$TMP_DIR/guesthouse-${GH_TAG#v}-x86_64.tar.xz"
+    GH_URL="https://github.com/ruxnlabs/guesthouse/releases/download/${GH_TAG}/guesthouse-${GH_TAG#v}-x86_64.tar.xz"
+    GH_SUMS="$TMP_DIR/SHA256SUMS"
+    GH_SUMS_URL="https://github.com/ruxnlabs/guesthouse/releases/download/${GH_TAG}/SHA256SUMS"
+    curl -fSL --retry 2 "$GH_URL" -o "$GH_ARCHIVE"
+    curl -fsSL "$GH_SUMS_URL" -o "$GH_SUMS" 2>/dev/null || true
+    if [[ -f "$GH_SUMS" ]] && command -v sha256sum >/dev/null 2>&1; then
+        EXP_SHA="$(awk -v name="guesthouse-${GH_TAG#v}-x86_64.tar.xz" '$2 == name || $2 == "*"name {print $1; exit}' "$GH_SUMS")"
+        if [[ -n "$EXP_SHA" ]]; then
+            ACT_SHA="$(sha256sum "$GH_ARCHIVE" | awk '{print $1}')"
+            if [[ "$EXP_SHA" != "$ACT_SHA" ]]; then
+                echo "SHA-256 mismatch for Guesthouse GPU-PV runtime!" >&2
+                exit 1
+            fi
         fi
     fi
-    RT_STAGE="$TMP_DIR/gpu-runtime-stage"
-    RT_DIR="$WB_APP_DIR/gpu-runtime"
+    RT_STAGE="$TMP_DIR/guesthouse-runtime-stage"
+    RT_DIR="$WB_APP_DIR/guesthouse-runtime"
     mkdir -p "$RT_STAGE" "$WB_APP_DIR"
-    tar --zstd -xf "$LSW_ARCHIVE" --strip-components=1 -C "$RT_STAGE" \
-        usr/bin/lsw-qemu-system-x86_64 \
-        usr/lib/lsw/accel-virt \
-        usr/share/lsw/guest/av-drivers \
-        usr/share/lsw/guest/balloon \
-        usr/share/lsw/guest/loaders \
-        usr/share/licenses/lsw
-    echo "$LSW_TAG" > "$RT_STAGE/VERSION"
+    tar -xJf "$GH_ARCHIVE" --strip-components=1 -C "$RT_STAGE"
+    # Prune unused Guesthouse app/CLI binaries and scripts; keep only the minimal GPU-PV engine.
+    find "$RT_STAGE" -mindepth 1 -maxdepth 1 \
+        ! -name guesthouse-daemon \
+        ! -name guesthouse-screen \
+        ! -name qemu \
+        ! -name display-driver \
+        ! -name guest \
+        ! -name VERSION \
+        ! -name LICENSE \
+        ! -name THIRD-PARTY.md \
+        ! -name RELEASE \
+        ! -name LIBRARIES.txt \
+        -exec rm -rf {} +
+    if [[ -d "$RT_STAGE/guest" ]]; then
+        find "$RT_STAGE/guest" -mindepth 1 -maxdepth 1 \
+            ! -name nv-files.ps1 \
+            ! -name nv-profiles.ps1 \
+            ! -name nv-media-foundation.ps1 \
+            ! -name nvapi64.dll \
+            ! -name guesthouse-guest.exe \
+            ! -name console.ps1 \
+            ! -name setmode.ps1 \
+            ! -name window-speed.ps1 \
+            ! -name gpu-identity.ps1 \
+            -exec rm -rf {} +
+    fi
+    echo "$GH_TAG" > "$RT_STAGE/VERSION"
     rm -rf "$RT_DIR"
     mv "$RT_STAGE" "$RT_DIR"
-    echo "==> Shared GPU runtime installed to $RT_DIR"
+    echo "==> Minimal Guesthouse GPU-PV runtime installed to $RT_DIR"
 fi
 
 ASSET_NAME="winboat-linux-${ARCH}.tar.gz"
@@ -198,7 +222,7 @@ Icon=winboat
 Terminal=false
 Type=Application
 Categories=Utility;System;
-Keywords=windows;desktop;vm;qemu;kvm;dynamic;gpu;accel-virt;rdp;vnc;
+Keywords=windows;desktop;vm;qemu;kvm;dynamic;gpu;gpupv;rdp;vnc;
 EOF
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -220,7 +244,7 @@ MISSING_RT=()
 for rt in qemu-system-x86_64 qemu-img swtpm; do
     command -v "$rt" >/dev/null 2>&1 || MISSING_RT+=("$rt")
 done
-if ! command -v xfreerdp3 >/dev/null 2>&1 && ! command -v xfreerdp >/dev/null 2>&1; then
+if ! command -v sdl-freerdp3 >/dev/null 2>&1 && ! command -v xfreerdp3 >/dev/null 2>&1 && ! command -v xfreerdp >/dev/null 2>&1; then
     MISSING_RT+=("freerdp3")
 fi
 if [[ ${#MISSING_RT[@]} -gt 0 ]]; then

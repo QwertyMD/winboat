@@ -3,8 +3,10 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::RwLock;
 
-use crate::config::{save_config, AppConfig, CpuPriority};
-use crate::constants::{drivers_iso_path, qemu_log_path, winboat_log_path, HOST_VNC_PORT};
+use crate::config::{save_config, AppConfig, CpuPriority, GpuMode};
+use crate::constants::{
+    drivers_iso_path, gpupv_run_dir, qemu_log_path, winboat_log_path, HOST_VNC_PORT,
+};
 use crate::gpu::runtime::{
     build_guest_drivers_iso, detect_shared_gpu_runtime, install_shared_gpu_runtime,
     SharedGpuRuntime,
@@ -14,7 +16,7 @@ use crate::gpu::{get_gpu_overview, GpuOverview};
 use crate::guest::{guest_trim_storage_sync, Metrics};
 use crate::qemu::install::{run_installation, InstallConfiguration, InstallProgressEvent};
 use crate::qemu::{QemuManager, VmStatus};
-use crate::rdp::{open_vnc_console, open_windows_desktop};
+use crate::rdp::{open_guesthouse_screen, open_vnc_console, open_windows_desktop};
 use crate::resources::cpu::apply_live_cpu_priority;
 use crate::specs::{
     get_disk_space_gb, get_host_specs, get_memory_info, is_path_writable, DiskSpaceInfo,
@@ -172,6 +174,24 @@ pub async fn unpause_vm_cmd(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_windows_desktop_cmd(state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.config.read().await.clone();
+    let (shared_gpu_active, _, _) = state.qemu.runtime_flags().await;
+    let display_ready = gpupv_run_dir().join("display.sock").exists();
+    if cfg.gpu.mode == GpuMode::Shared
+        && (shared_gpu_active || display_ready)
+        && detect_shared_gpu_runtime().screen_binary.is_some()
+    {
+        return tokio::task::spawn_blocking(open_guesthouse_screen)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tokio::task::spawn_blocking(move || open_windows_desktop(&cfg))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_windows_rdp_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.read().await.clone();
     tokio::task::spawn_blocking(move || open_windows_desktop(&cfg))
         .await
         .map_err(|e| e.to_string())?
@@ -221,7 +241,8 @@ pub async fn build_guest_drivers_iso_cmd() -> Result<String, String> {
             return Err("Install the Shared GPU runtime first.".to_string());
         }
         let gpus = enumerate_host_gpus();
-        let path = build_guest_drivers_iso(&runtime, &gpus, &drivers_iso_path())?;
+        let primary = crate::gpu::vulkan::select_primary_gpu(&gpus, None);
+        let path = build_guest_drivers_iso(&runtime, primary, &drivers_iso_path())?;
         Ok(path.to_string_lossy().to_string())
     })
     .await

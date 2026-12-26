@@ -1,7 +1,13 @@
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::config::{log_line, AppConfig, MultiMonitorMode};
-use crate::constants::{winboat_log_path, HOST_RDP_PORT, HOST_VNC_PORT};
+use crate::constants::{
+    gpupv_run_dir, gpupv_xdg_data_dir, guesthouse_machine_json_path, guesthouse_store_dir,
+    winboat_log_path, HOST_RDP_PORT, HOST_VNC_PORT,
+};
+use crate::gpu::runtime::detect_shared_gpu_runtime;
 
 #[derive(Debug, Clone)]
 pub struct FreeRdpInstallation {
@@ -19,16 +25,35 @@ impl FreeRdpInstallation {
     }
 }
 
-pub fn find_freerdp() -> Option<FreeRdpInstallation> {
-    let candidates: &[(&str, &[&str])] = &[
-        ("xfreerdp3", &[]),
-        ("xfreerdp", &[]),
-        ("wlfreerdp3", &[]),
-        ("wlfreerdp", &[]),
-        ("flatpak", &["run", "--command=xfreerdp", "com.freerdp.FreeRDP"]),
-    ];
+pub(crate) fn freerdp_candidates(is_wayland: bool) -> &'static [(&'static str, &'static [&'static str])] {
+    if is_wayland {
+        &[
+            ("sdl-freerdp3", &[]),
+            ("xfreerdp3", &[]),
+            ("xfreerdp", &[]),
+            ("wlfreerdp3", &[]),
+            ("wlfreerdp", &[]),
+            ("flatpak", &["run", "--command=xfreerdp", "com.freerdp.FreeRDP"]),
+        ]
+    } else {
+        &[
+            ("xfreerdp3", &[]),
+            ("xfreerdp", &[]),
+            ("sdl-freerdp3", &[]),
+            ("wlfreerdp3", &[]),
+            ("wlfreerdp", &[]),
+            ("flatpak", &["run", "--command=xfreerdp", "com.freerdp.FreeRDP"]),
+        ]
+    }
+}
 
-    for (bin, prefix) in candidates {
+pub fn find_freerdp() -> Option<FreeRdpInstallation> {
+    let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false);
+
+    for (bin, prefix) in freerdp_candidates(is_wayland) {
         let mut cmd = Command::new(bin);
         cmd.args(*prefix).arg("--version");
         if let Ok(out) = cmd.output() {
@@ -46,17 +71,22 @@ pub fn find_freerdp() -> Option<FreeRdpInstallation> {
 }
 
 pub fn build_desktop_freerdp_args(config: &AppConfig) -> Vec<String> {
+    build_desktop_freerdp_args_for_client(config, "xfreerdp3")
+}
+
+pub fn build_desktop_freerdp_args_for_client(config: &AppConfig, bin: &str) -> Vec<String> {
     let stock = [
         "/cert:ignore",
         "+clipboard",
         "/audio-mode:1",
         "/microphone:sys:pulse",
         "/floatbar",
-        "/gfx:AVC444:on",
-        "/rfx",
+        "/gfx:RFX",
         "/network:auto",
         "/compression",
         "/sec:tls",
+        "/tls:enforce:1.2",
+        "-multitransport",
     ];
 
     let replacements: Vec<_> = config
@@ -111,6 +141,11 @@ pub fn build_desktop_freerdp_args(config: &AppConfig) -> Vec<String> {
         args.push("/smartcard".to_string());
     }
     args.push(format!("/scale:{}", config.rdp.scale));
+    if bin.ends_with("sdl-freerdp3")
+        && !args.iter().any(|a| a.contains("sdl-connection-dialog"))
+    {
+        args.push("-sdl-connection-dialog".to_string());
+    }
 
     args.into_iter().filter(|s| !s.trim().is_empty()).collect()
 }
@@ -129,31 +164,141 @@ pub fn open_vnc_console() -> Result<(), String> {
     ];
     for (viewer, viewer_args) in viewers {
         if crate::specs::command_exists(viewer) {
-            Command::new(viewer)
+            let mut child = Command::new(viewer)
                 .args(viewer_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("Failed launching {viewer}: {e}"))?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
             return Ok(());
         }
     }
 
-    Command::new("xdg-open")
+    let mut child = Command::new("xdg-open")
         .arg(vnc_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed opening VNC URL: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+pub(crate) fn should_retry_early_rdp_drop(
+    elapsed: Duration,
+    success: bool,
+    stderr: &str,
+) -> bool {
+    if success || elapsed >= Duration::from_secs(4) {
+        return false;
+    }
+    if stderr.contains("ERRCONNECT_CONNECT_CANCELLED")
+        || stderr.contains("ERRCONNECT_LOGON_FAILURE")
+        || stderr.contains("ERRCONNECT_AUTHENTICATION_FAILED")
+        || stderr.contains("ERRCONNECT_PASSWORD_EXPIRED")
+        || stderr.contains("ERRCONNECT_ACCOUNT_LOCKED_OUT")
+    {
+        return false;
+    }
+    stderr.contains("ERRCONNECT_CONNECT_TRANSPORT_FAILED")
+        || stderr.contains("rdpgfx_read_header")
+        || stderr.contains("BIO_read retries exceeded")
+        || stderr.contains("ERRCONNECT_ACTIVATION_TIMEOUT")
+}
+
+pub fn open_guesthouse_screen() -> Result<(), String> {
+    let runtime = detect_shared_gpu_runtime();
+    let screen_bin = runtime
+        .screen_binary
+        .as_deref()
+        .ok_or_else(|| "guesthouse-screen binary not found in Guesthouse runtime.".to_string())?;
+    let machine_json = guesthouse_machine_json_path();
+    if !machine_json.is_file() {
+        return Err(format!(
+            "Guesthouse machine definition missing ({}). Restart the VM first.",
+            machine_json.display()
+        ));
+    }
+    let run_dir = gpupv_run_dir();
+    if !run_dir.join("display.sock").exists() && !run_dir.join("frames.sock").exists() {
+        return Err(
+            "Native GPU display sockets are not active yet. Restart the VM to enable zero-copy desktop."
+                .to_string(),
+        );
+    }
+    let program_dir = Path::new(screen_bin)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::constants::gpu_runtime_dir());
+
+    log_line(
+        &winboat_log_path(),
+        "INFO",
+        &format!(
+            "Launching native zero-copy GPU viewer: {} winboat (RUN_DIR={})",
+            screen_bin,
+            run_dir.display()
+        ),
+    );
+
+    let xdg_data_dir = gpupv_xdg_data_dir();
+    let _ = std::fs::create_dir_all(&xdg_data_dir);
+
+    let child = Command::new(screen_bin)
+        .arg("winboat")
+        .env("GUESTHOUSE_STORE", guesthouse_store_dir())
+        .env("GUESTHOUSE_PROGRAM", program_dir)
+        .env("RUN_DIR", &run_dir)
+        .env("XDG_DATA_HOME", xdg_data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed launching guesthouse-screen: {e}"))?;
+
+    std::thread::spawn(move || {
+        match child.wait_with_output() {
+            Ok(output) => {
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let combined = format!("{stdout}\n{stderr}");
+                    let lines: Vec<&str> = combined
+                        .lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .collect();
+                    let start = lines.len().saturating_sub(10);
+                    let tail = lines[start..].join("\n");
+                    log_line(
+                        &winboat_log_path(),
+                        "WARN",
+                        &format!("guesthouse-screen exited with {}: {tail}", output.status),
+                    );
+                }
+            }
+            Err(e) => {
+                log_line(
+                    &winboat_log_path(),
+                    "WARN",
+                    &format!("Failed waiting on guesthouse-screen: {e}"),
+                );
+            }
+        }
+    });
     Ok(())
 }
 
 pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
     let install = find_freerdp()
         .ok_or_else(|| "FreeRDP 3.x (xfreerdp3 / wlfreerdp3) not found on system.".to_string())?;
-    let args = build_desktop_freerdp_args(config);
+    let args = build_desktop_freerdp_args_for_client(config, &install.bin);
 
     let redacted: Vec<String> = args
         .iter()
@@ -175,14 +320,90 @@ pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
         ),
     );
 
-    Command::new(&install.bin)
+    let mut started = Instant::now();
+    let child = Command::new(&install.bin)
         .args(&install.prefix_args)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed launching FreeRDP: {e}"))?;
+    let viewer_label = install.display();
+    std::thread::spawn(move || {
+        const MAX_ATTEMPTS: u8 = 3;
+        let mut current_child = child;
+        for attempt in 1..=MAX_ATTEMPTS {
+            match current_child.wait_with_output() {
+                Ok(output) => {
+                    let elapsed = started.elapsed();
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if attempt < MAX_ATTEMPTS
+                        && should_retry_early_rdp_drop(elapsed, output.status.success(), &stderr)
+                    {
+                        log_line(
+                            &winboat_log_path(),
+                            "INFO",
+                            &format!(
+                                "FreeRDP ({viewer_label}) dropped during initial Windows RDP/WDDM handshake ({:.2}s); retrying automatically ({}/{})...",
+                                elapsed.as_secs_f32(),
+                                attempt + 1,
+                                MAX_ATTEMPTS
+                            ),
+                        );
+                        std::thread::sleep(Duration::from_millis(700));
+                        started = Instant::now();
+                        match Command::new(&install.bin)
+                            .args(&install.prefix_args)
+                            .args(&args)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::piped())
+                            .spawn()
+                        {
+                            Ok(next) => {
+                                current_child = next;
+                                continue;
+                            }
+                            Err(e) => {
+                                log_line(
+                                    &winboat_log_path(),
+                                    "WARN",
+                                    &format!("Failed respawning FreeRDP ({viewer_label}): {e}"),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                    if !output.status.success() {
+                        let lines: Vec<&str> = stderr
+                            .lines()
+                            .filter(|l| !l.contains("winpr_log_backtrace_ex"))
+                            .collect();
+                        let start = lines.len().saturating_sub(10);
+                        let tail = lines[start..].join("\n");
+                        log_line(
+                            &winboat_log_path(),
+                            "WARN",
+                            &format!(
+                                "FreeRDP ({viewer_label}) exited with {}: {tail}",
+                                output.status
+                            ),
+                        );
+                    }
+                    break;
+                }
+                Err(e) => {
+                    log_line(
+                        &winboat_log_path(),
+                        "WARN",
+                        &format!("Failed waiting on FreeRDP ({viewer_label}): {e}"),
+                    );
+                    break;
+                }
+            }
+        }
+    });
     Ok(())
 }
 
@@ -203,7 +424,10 @@ mod tests {
         });
 
         let args = build_desktop_freerdp_args(&cfg);
-        assert!(args.contains(&"/gfx:AVC444:on".to_string()));
+        assert!(args.contains(&"/gfx:RFX".to_string()));
+        assert!(args.contains(&"/tls:enforce:1.2".to_string()));
+        assert!(args.contains(&"-multitransport".to_string()));
+        assert!(!args.contains(&"/rfx".to_string()));
         assert!(args.contains(&"/audio-mode:1".to_string()));
         assert!(args.contains(&"+f".to_string()));
         assert!(args.contains(&"/dynamic-resolution".to_string()));
@@ -213,5 +437,54 @@ mod tests {
             args.iter().filter(|a| a.as_str() == "/audio-mode:1").count(),
             1
         );
+    }
+
+    #[test]
+    fn prefers_sdl_freerdp3_on_wayland() {
+        assert_eq!(freerdp_candidates(true)[0].0, "sdl-freerdp3");
+        assert_eq!(freerdp_candidates(false)[0].0, "xfreerdp3");
+    }
+
+    #[test]
+    fn disables_sdl_connection_dialog_only_for_sdl_client() {
+        let cfg = AppConfig::default();
+        let sdl_args = build_desktop_freerdp_args_for_client(&cfg, "sdl-freerdp3");
+        assert!(sdl_args.contains(&"-sdl-connection-dialog".to_string()));
+        let x11_args = build_desktop_freerdp_args_for_client(&cfg, "xfreerdp3");
+        assert!(!x11_args.contains(&"-sdl-connection-dialog".to_string()));
+    }
+
+    #[test]
+    fn retries_only_early_transient_rdp_transport_drops() {
+        assert!(should_retry_early_rdp_drop(
+            Duration::from_millis(400),
+            false,
+            "ERRCONNECT_CONNECT_TRANSPORT_FAILED [0x0002000D]"
+        ));
+        assert!(should_retry_early_rdp_drop(
+            Duration::from_millis(400),
+            false,
+            "rdpgfx_read_header failed with error 13!"
+        ));
+        assert!(!should_retry_early_rdp_drop(
+            Duration::from_millis(400),
+            true,
+            "ERRCONNECT_CONNECT_TRANSPORT_FAILED"
+        ));
+        assert!(!should_retry_early_rdp_drop(
+            Duration::from_secs(5),
+            false,
+            "ERRCONNECT_CONNECT_TRANSPORT_FAILED"
+        ));
+        assert!(!should_retry_early_rdp_drop(
+            Duration::from_millis(400),
+            false,
+            "ERRCONNECT_CONNECT_CANCELLED"
+        ));
+        assert!(!should_retry_early_rdp_drop(
+            Duration::from_millis(400),
+            false,
+            "ERRCONNECT_LOGON_FAILURE"
+        ));
     }
 }

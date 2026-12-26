@@ -36,6 +36,7 @@ export const api = {
     pauseVm: () => invoke<void>("pause_vm_cmd"),
     unpauseVm: () => invoke<void>("unpause_vm_cmd"),
     openWindowsDesktop: () => invoke<void>("open_windows_desktop_cmd"),
+    openWindowsRdp: () => invoke<void>("open_windows_rdp_cmd"),
     openVmConsole: () => invoke<void>("open_vm_console_cmd"),
     resetWinboat: () => invoke<void>("reset_winboat_cmd"),
 

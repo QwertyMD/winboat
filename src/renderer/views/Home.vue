@@ -77,17 +77,26 @@
                     <Icon class="w-16 h-16 text-green-300" icon="mingcute:play-fill"></Icon>
                 </button>
                 <button
-                    title="Open Windows Desktop (FreeRDP)"
+                    :title="winboat.sharedGpuActive.value ? 'Open Native Zero-Copy GPU Desktop (144 Hz)' : 'Open Windows Desktop (FreeRDP)'"
                     class="flex flex-row items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600/85 hover:bg-indigo-500 border border-indigo-400/40 text-white font-semibold transition shadow-lg shadow-indigo-500/20 disabled:opacity-40"
                     v-if="winboat.vmStatus.value === 'Running'"
-                    :disabled="!winboat.isOnline.value"
+                    :disabled="!winboat.sharedGpuActive.value && !winboat.isOnline.value"
                     @click="winboat.openDesktop()"
                 >
                     <Icon class="size-6" icon="mdi:eye"></Icon>
                     <span>Desktop</span>
                 </button>
                 <button
-                    title="Open VNC Console"
+                    title="Open Windows Desktop via FreeRDP (Fallback)"
+                    class="flex flex-row items-center gap-2 px-3 py-2.5 rounded-xl bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/30 text-violet-100 font-medium transition"
+                    v-if="winboat.vmStatus.value === 'Running' && winboat.sharedGpuActive.value && winboat.isOnline.value"
+                    @click="winboat.openRdp()"
+                >
+                    <Icon class="size-6" icon="mdi:remote-desktop"></Icon>
+                    <span>RDP</span>
+                </button>
+                <button
+                    :title="vncButtonTitle"
                     class="flex flex-row items-center gap-2 px-3 py-2.5 rounded-xl bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/30 text-sky-100 font-medium transition"
                     v-if="winboat.vmStatus.value === 'Running' && wbConfig.config.vm.vncEnabled"
                     @click="winboat.openVnc()"
@@ -153,7 +162,7 @@
             <div>
                 <p class="m-0 font-semibold text-sky-100">Shared Dynamic GPU Runtime Not Installed</p>
                 <p class="m-0 text-xs text-sky-200/80">
-                    Install the Apache-2.0 <code>accel-virt</code> runtime (~user-local) to share
+                    Install the Guesthouse GPU-PV runtime + official NVIDIA 617.42 WHQL Windows driver to share
                     <strong>{{ gpuOverview.selectedGpu?.name || "your host GPU" }}</strong> with Windows without locking it from Linux.
                 </p>
                 <p v-if="runtimeStatusMsg" class="m-0 mt-1 text-xs text-emerald-300">{{ runtimeStatusMsg }}</p>
@@ -163,12 +172,22 @@
             </x-button>
         </x-card>
         <x-card
-            v-else-if="wbConfig.config.gpu.mode === 'shared' && gpuOverview?.runtime.installed && !wbConfig.config.gpu.driverInstalled"
-            class="mt-4 bg-amber-950/30 border border-amber-400/30 p-3 flex flex-row items-center justify-between gap-4 text-sm text-amber-100"
+            v-else-if="wbConfig.config.gpu.mode === 'shared' && gpuOverview?.runtime.installed && (!wbConfig.config.gpu.driverInstalled || !wbConfig.config.gpu.displayDriverInstalled || !wbConfig.config.gpu.vendorIdentityStaged)"
+            class="mt-4 bg-sky-950/30 border border-sky-400/30 p-3 flex flex-row items-center justify-between gap-4 text-sm text-sky-100"
         >
-            <span>
-                Shared GPU driver CD attached. Inside Windows, run <code>install-drivers.bat</code> from the WinBoat Drivers CD, reboot Windows, then enable <strong>Shared GPU Display Active</strong> in Configuration.
+            <span v-if="wbConfig.config.gpu.driverInstalled && wbConfig.config.gpu.displayDriverInstalled && !wbConfig.config.gpu.vendorIdentityStaged">
+                One final 4-second step so browsers &amp; games use your RTX GPU instead of CPU: run <code>D:\install-drivers.bat</code> inside Windows, then click <strong>Activate Full GPU Speed</strong>.
             </span>
+            <span v-else>
+                Run <code>D:\install-drivers.bat</code> inside Windows once to install NVIDIA 617.42 + the zero-copy 144 Hz <strong>GuesthouseDisplay</strong> driver + NVIDIA PCI identity, then click <strong>Activate Full GPU Speed</strong>.
+            </span>
+            <x-button
+                :disabled="activatingGpu || winboat.vmActionLoading.value"
+                @click="activateSharedGpu()"
+                class="shrink-0"
+            >
+                <x-label>{{ activatingGpu ? "Saving..." : "Activate Full GPU Speed" }}</x-label>
+            </x-button>
         </x-card>
 
         <!-- Dynamic Resource Cards -->
@@ -229,8 +248,11 @@
                             {{ wbConfig.config.vm.dynamicMemory ? "Dynamic (Host Shared)" : `${wbConfig.config.vm.ramGb} GB Fixed` }}
                         </template>
                     </p>
-                    <p v-if="wbConfig.config.vm.dynamicMemory && winboat.vmStatus.value === 'Running'" class="!my-0 text-[11px]" :class="winboat.balloonActive.value ? 'text-emerald-400' : 'text-amber-300'">
+                    <p v-if="wbConfig.config.vm.dynamicMemory && winboat.vmStatus.value === 'Running' && !winboat.sharedGpuActive.value" class="!my-0 text-[11px]" :class="winboat.balloonActive.value ? 'text-emerald-400' : 'text-amber-300'">
                         {{ winboat.balloonActive.value ? "Dynamic Balloon Active" : "Waiting for Balloon Driver" }}
+                    </p>
+                    <p v-else-if="winboat.sharedGpuActive.value && winboat.vmStatus.value === 'Running'" class="!my-0 text-[11px] text-emerald-400">
+                        GPU-PV Pinned RAM (Host Headroom Reserved)
                     </p>
                 </div>
             </x-card>
@@ -290,6 +312,7 @@ const winboat = Winboat.getInstance();
 const wbConfig = WinboatConfig.getInstance();
 const gpuOverview = ref<GpuOverview | null>(null);
 const installingRuntime = ref(false);
+const activatingGpu = ref(false);
 const runtimeStatusMsg = ref("");
 const diskActionBusy = ref(false);
 const diskNotice = ref("");
@@ -320,9 +343,30 @@ const gpuBadgeText = computed(() => {
     if (!gpuOverview.value) return "Shared GPU";
     if (!gpuOverview.value.runtime.installed) return "GPU Setup Needed";
     const name = gpuOverview.value.selectedGpu?.name ?? "Shared GPU";
-    if (wbConfig.config.gpu.driverInstalled) return `Shared: ${name}`;
+    if (
+        wbConfig.config.gpu.driverInstalled &&
+        wbConfig.config.gpu.displayDriverInstalled &&
+        wbConfig.config.gpu.vendorIdentityStaged
+    ) {
+        if (wbConfig.config.gpu.hybridMode) {
+            const gpus = gpuOverview.value.gpus ?? [];
+            const hasBoth =
+                gpus.some(g => g.deviceType === "integrated") &&
+                gpus.some(g => g.deviceType === "discrete");
+            if (hasBoth) return `Shared: Hybrid (${name})`;
+        }
+        return `Shared: ${name} (Full GPU)`;
+    }
+    if (wbConfig.config.gpu.driverInstalled && wbConfig.config.gpu.displayDriverInstalled) {
+        return `Unlock Browser/Game GPU: ${name}`;
+    }
+    if (wbConfig.config.gpu.driverInstalled) {
+        return `Setup Display: ${name}`;
+    }
     return `Safe Mode: ${name}`;
 });
+
+const vncButtonTitle = computed(() => "Open VNC Console");
 
 const gpuBadgeClass = computed(() => {
     if (!gpuOverview.value?.runtime.installed) return "bg-sky-700 text-sky-100";
@@ -357,6 +401,24 @@ async function handleStart() {
         // Error captured in winboat.lastError
     } finally {
         gpuOverview.value = await api.getGpuOverview();
+    }
+}
+
+async function activateSharedGpu() {
+    activatingGpu.value = true;
+    try {
+        wbConfig.config.gpu.driverInstalled = true;
+        wbConfig.config.gpu.displayDriverInstalled = true;
+        wbConfig.config.gpu.vendorIdentityStaged = true;
+        await wbConfig.save();
+        gpuOverview.value = await api.getGpuOverview();
+        if (winboat.vmStatus.value === "Running") {
+            await winboat.restartVm();
+        }
+    } catch (e) {
+        winboat.lastError.value = String(e);
+    } finally {
+        activatingGpu.value = false;
     }
 }
 

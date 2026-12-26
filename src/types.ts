@@ -77,6 +77,8 @@ export type GpuConfig = {
     vramReserveMib: number;
     hostWindowMib: number;
     driverInstalled: boolean;
+    displayDriverInstalled: boolean;
+    vendorIdentityStaged: boolean;
     attachDriversIso: boolean;
 };
 
@@ -176,14 +178,16 @@ export type SharedGpuRuntime = {
     installed: boolean;
     source: string | null;
     version: string | null;
+    backend: string;
     qemuBinary: string | null;
-    qemuModuleDir: string | null;
     qemuDataDir: string | null;
-    executorPath: string | null;
-    d3dLibDir: string | null;
-    avDriversDir: string | null;
-    balloonDriverDir: string | null;
-    vulkanLoadersDir: string | null;
+    daemonBinary: string | null;
+    screenBinary?: string | null;
+    checkBinary: string | null;
+    displayDriverDir: string | null;
+    guestScriptsDir: string | null;
+    nvidiaDriverReady: boolean;
+    nvidiaDriverVersion: string | null;
     missingItems: string[];
 };
 

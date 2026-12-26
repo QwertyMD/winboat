@@ -40,6 +40,8 @@ const defaultConfig: AppConfig = {
         vramReserveMib: 0,
         hostWindowMib: 0,
         driverInstalled: false,
+        displayDriverInstalled: false,
+        vendorIdentityStaged: false,
         attachDriversIso: true,
     },
     rdp: {

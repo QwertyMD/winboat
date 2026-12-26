@@ -99,7 +99,7 @@ pub fn run() {
                         if let Some(pid) = state.qemu.active_qemu_pid().await {
                             host_ram_rss_mb = read_process_rss_mb(pid).unwrap_or(0);
                         }
-                        if cfg_snap.vm.dynamic_memory && ram_ceiling_mb > 0 {
+                        if cfg_snap.vm.dynamic_memory && ram_ceiling_mb > 0 && !shared_gpu_active {
                             let sock = qmp_sock_path();
                             if sock.exists() {
                                 if let Ok(mut qmp) = QmpClient::connect(&sock).await {
@@ -217,6 +217,7 @@ pub fn run() {
             commands::pause_vm_cmd,
             commands::unpause_vm_cmd,
             commands::open_windows_desktop_cmd,
+            commands::open_windows_rdp_cmd,
             commands::open_vm_console_cmd,
             commands::get_vnc_port,
             commands::reset_winboat_cmd,

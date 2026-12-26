@@ -230,6 +230,10 @@ pub struct GpuConfig {
     pub host_window_mib: u32,
     #[serde(default)]
     pub driver_installed: bool,
+    #[serde(default)]
+    pub display_driver_installed: bool,
+    #[serde(default)]
+    pub vendor_identity_staged: bool,
     #[serde(default = "default_true")]
     pub attach_drivers_iso: bool,
 }
@@ -243,6 +247,8 @@ impl Default for GpuConfig {
             vram_reserve_mib: 0,
             host_window_mib: 0,
             driver_installed: false,
+            display_driver_installed: false,
+            vendor_identity_staged: false,
             attach_drivers_iso: true,
         }
     }

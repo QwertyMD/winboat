@@ -136,19 +136,10 @@
                     <p class="my-0 text-yellow-500" v-for="(warning, k) of warnings" :key="`w-${k}`">⚠ {{ warning }}</p>
                     <p class="my-0 text-red-500" v-for="(error, k) of errors" :key="`e-${k}`">❗ {{ error }}</p>
                 </div>
-
-                <div class="flex flex-row items-center gap-4">
-                    <x-button :disabled="errors.length > 0 || isSaving" @click="saveAll()" class="w-32">
-                        <span v-if="!isSaving">Save Config</span>
-                        <x-throbber v-else class="w-8"></x-throbber>
-                    </x-button>
-                    <span v-if="saveNotice" class="text-sm text-emerald-400">{{ saveNotice }}</span>
-                    <span v-if="saveError" class="text-sm text-red-400">{{ saveError }}</span>
-                </div>
             </div>
         </div>
 
-        <!-- Shared Dynamic GPU (accel-virt) -->
+        <!-- Shared Dynamic GPU (Guesthouse GPU-PV) -->
         <div>
             <div class="flex flex-row items-center justify-between mb-4">
                 <x-label class="text-neutral-300">Shared Dynamic GPU (Zero Passthrough Lock)</x-label>
@@ -158,7 +149,7 @@
                 <ConfigCard
                     icon="mdi:expansion-card"
                     title="GPU Mode"
-                    desc="'shared' shares your real host GPU simultaneously via accel-virt; 'virtual' uses QEMU software/virtio display"
+                    desc="'shared' shares your real host GPU simultaneously via Guesthouse GPU-PV (stock signed Windows driver); 'virtual' uses QEMU software/virtio display"
                     type="dropdown"
                     :options="['shared', 'virtual']"
                     v-model:value="wbConfig.config.gpu.mode"
@@ -172,14 +163,17 @@
                     <div class="p-3 rounded-lg bg-black/25 border border-white/10 flex flex-row items-center justify-between gap-4">
                         <div>
                             <p class="m-0 font-semibold text-sm">
-                                Shared GPU Runtime (accel-virt):
+                                Shared GPU Runtime (Guesthouse GPU-PV):
                                 <span v-if="gpuOverview.runtime.installed" class="text-emerald-400">
                                     Installed ({{ gpuOverview.runtime.version || gpuOverview.runtime.source }})
                                 </span>
                                 <span v-else class="text-amber-400">Not installed</span>
                             </p>
                             <p class="m-0 text-xs text-neutral-400">
-                                Apache-2.0 paravirtual WDDM 3.2 GPU (D3D9/11/12, Vulkan 1.3, OpenGL 4.6, OpenCL 3.0) — host keeps full GPU control.
+                                Hyper-V GPU-PV over VMBus — Windows loads the real signed NVIDIA 617.42 driver directly (no API translation glitches, host keeps full GPU control, Desktop &amp; VNC both work).
+                            </p>
+                            <p class="m-0 mt-1 text-xs" :class="gpuOverview.runtime.nvidiaDriverReady ? 'text-emerald-400' : 'text-amber-300'">
+                                NVIDIA 617.42 Guest Driver: {{ gpuOverview.runtime.nvidiaDriverReady ? `Ready (${gpuOverview.runtime.nvidiaDriverVersion || '617.42'})` : "Not unpacked yet" }}
                             </p>
                             <p v-if="runtimeStatusMsg" class="m-0 mt-1 text-xs text-sky-300">{{ runtimeStatusMsg }}</p>
                         </div>
@@ -233,37 +227,32 @@
 
                 <template v-if="wbConfig.config.gpu.mode === 'shared'">
                     <ConfigCard
-                        v-if="hasBothIgpuAndDgpu"
-                        icon="mdi:swap-horizontal"
-                        title="Hybrid Graphics (iGPU Display + dGPU Render)"
-                        desc="Expose both integrated and discrete host GPUs simultaneously"
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.hybridMode"
-                    />
-                    <ConfigCard
-                        icon="mdi:memory"
-                        title="Host VRAM Reserve"
-                        desc="VRAM kept free for Linux (0 = Auto, min 1024 MiB / 12.5%)"
-                        type="number"
-                        unit="MiB"
-                        :min="0"
-                        :max="8192"
-                        :step="256"
-                        v-model:value="wbConfig.config.gpu.vramReserveMib"
-                    />
-                    <ConfigCard
                         icon="mdi:disc"
                         title="Attach WinBoat Driver CD"
-                        desc="Mount winboat-drivers.iso (accel-virt GPU + dynamic RAM balloon drivers) into Windows"
+                        desc="Mount winboat-drivers.iso (official NVIDIA 617.42 + signed GuesthouseDisplay) into Windows as D:\"
                         type="switch"
                         v-model:value="wbConfig.config.gpu.attachDriversIso"
                     />
                     <ConfigCard
                         icon="mdi:check-decagram"
-                        title="Shared GPU Display Active (Driver Installed)"
-                        desc="Turn ON only after running install-drivers.bat inside Windows and rebooting (prevents black screen before avgpu.sys is installed)"
+                        title="Guest Driver Installed"
+                        desc="Mark ON after running D:\install-drivers.bat inside Windows and rebooting once. Desktop and VNC both work at all times."
                         type="switch"
                         v-model:value="wbConfig.config.gpu.driverInstalled"
+                    />
+                    <ConfigCard
+                        icon="mdi:monitor-shimmer"
+                        title="Zero-Copy Display Driver Installed"
+                        desc="Mark ON after GuesthouseDisplay (144 Hz zero-copy Wayland desktop) is installed via D:\install-drivers.bat."
+                        type="switch"
+                        v-model:value="wbConfig.config.gpu.displayDriverInstalled"
+                    />
+                    <ConfigCard
+                        icon="mdi:chip"
+                        title="NVIDIA PCI Render Identity (10DE:2BFE)"
+                        desc="Enable ONLY after D:\install-drivers.bat stages the signed render identity package. Stops browsers & games from falling back to CPU rendering."
+                        type="switch"
+                        v-model:value="wbConfig.config.gpu.vendorIdentityStaged"
                     />
                 </template>
             </div>
@@ -403,12 +392,26 @@
                 <span v-else>Resetting Winboat...</span>
             </x-button>
         </div>
+
+        <!-- Sticky Save & Status Bar -->
+        <div class="sticky bottom-0 z-10 bg-neutral-900/90 backdrop-blur border border-white/10 py-3 px-4 rounded-xl flex flex-row items-center justify-between gap-4">
+            <div class="flex flex-row items-center gap-3">
+                <x-button :disabled="errors.length > 0 || isSaving" @click="saveAll()" class="w-32">
+                    <span v-if="!isSaving">Save Config</span>
+                    <x-throbber v-else class="w-8"></x-throbber>
+                </x-button>
+                <span v-if="saveError" class="text-sm text-red-400">{{ saveError }}</span>
+                <span v-else-if="saveNotice" class="text-sm text-emerald-400">{{ saveNotice }}</span>
+                <span v-else class="text-xs text-neutral-400">Changes auto-save automatically.</span>
+            </div>
+            <span v-if="errors.length > 0" class="text-xs text-red-400">{{ errors[0] }}</span>
+        </div>
     </div>
 </template>
 
 <script setup lang="ts">
 import ConfigCard from "../components/ConfigCard.vue";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "@iconify/vue";
 import { Winboat } from "../lib/winboat";
@@ -436,6 +439,9 @@ const selectedUsbKey = ref("");
 const resetQuestionCounter = ref(0);
 const isResettingWinboat = ref(false);
 let unlistenRuntime: (() => void) | null = null;
+let readyForAutosave = false;
+let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+let queuedSave = false;
 
 const hasBothIgpuAndDgpu = computed(() => {
     const gpus = gpuOverview.value?.gpus ?? [];
@@ -494,13 +500,36 @@ onMounted(async () => {
     unlistenRuntime = await api.onGpuRuntimeProgress(ev => {
         runtimeStatusMsg.value = `${ev.stage}: ${ev.message}`;
     });
+    await nextTick();
+    readyForAutosave = true;
 });
 
 onUnmounted(() => {
     if (unlistenRuntime) unlistenRuntime();
+    if (autosaveTimer) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+    }
 });
 
+watch(
+    () => wbConfig.config,
+    () => {
+        if (!readyForAutosave || errors.value.length > 0) return;
+        if (autosaveTimer) clearTimeout(autosaveTimer);
+        autosaveTimer = setTimeout(() => {
+            autosaveTimer = null;
+            void saveAll();
+        }, 250);
+    },
+    { deep: true },
+);
+
 async function saveAll() {
+    if (isSaving.value) {
+        queuedSave = true;
+        return;
+    }
     isSaving.value = true;
     saveNotice.value = "";
     saveError.value = "";
@@ -508,12 +537,16 @@ async function saveAll() {
         await wbConfig.save();
         saveNotice.value =
             winboat.vmStatus.value === "Running"
-                ? "Saved. CPU priority applied live; restart VM for hardware/GPU changes."
-                : "Configuration saved.";
+                ? "Saved ✓ — CPU priority applied live; restart VM for hardware/GPU changes."
+                : "Saved ✓";
     } catch (e) {
         saveError.value = String(e);
     } finally {
         isSaving.value = false;
+        if (queuedSave) {
+            queuedSave = false;
+            void saveAll();
+        }
     }
 }
 
