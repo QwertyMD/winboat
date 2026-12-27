@@ -7,10 +7,11 @@ WinBoat runs a direct **Windows Desktop** on Linux via **QEMU/KVM** (OVMF UEFI +
 ## What Changed
 
 - **Direct Windows Desktop & VNC only**: Removed the Apps tab, custom apps, app icons, and RemoteApp plumbing. Launch **Desktop (FreeRDP)** or **VNC** directly from **Home**.
-- **Dynamic Host-Shared CPU**: Exposes all host logical threads via the KVM scheduler with zero core pinning, plus live priority adjustment (`Low` / `Balanced` / `High`) via a systemd user scope (`CPUWeight`).
+- **Dynamic Host-Shared CPU**: Exposes all host logical threads through KVM. On hybrid CPUs (such as Intel P/E cores) the first vCPUs, which Windows fills first, run on the performance cores and the rest on the efficiency cores, so games and heavy web pages do not stutter on slow cores.
 - **Dynamic Host-Shared Memory**: Uses `memory-backend-memfd` + `virtio-balloon-pci` (`deflate-on-oom=on`, `free-page-reporting=on`) and an automatic QMP balloon controller that expands RAM on demand up to a safe ceiling and returns idle memory back to Linux.
-- **Dynamic Thin-Provisioned Storage**: Sparse `qcow2` (default 256 GiB virtual ceiling on fresh installs, NVMe bus) with `discard=unmap,detect-zeroes=unmap`. Live host-size tracking, one-click **Reclaim (TRIM)**, **+64 GB** expansion, and optional auto-grow when C: reaches 90% full. Existing VMs keep their boot controller (`virtio-blk` / `ahci`) automatically.
-- **Shared Dynamic GPU (Zero Passthrough Lock)**: Powered by the Apache-2.0 **`accel-virt`** runtime (from `acceleration3/linux-subsystem-windows`). Windows 11 24H2+ gets a real WDDM 3.2 GPU (D3D9/D3D11/D3D12 via DXVK & vkd3d-proton, Vulkan 1.3, OpenGL 4.6, OpenCL 3.0) while Linux keeps full control of your NVIDIA/AMD/Intel GPU simultaneously.
+- **Dynamic Thin-Provisioned Storage**: Sparse `qcow2` (default 256 GiB virtual ceiling on fresh installs, NVMe bus) with `discard=unmap,detect-zeroes=unmap`. Live host-size tracking, one-click **Reclaim (TRIM)**, **+64 GB** expansion, and auto-grow when C: reaches 90% full. Existing VMs keep their boot controller (`virtio-blk` / `ahci`) automatically.
+- **Shared Dynamic GPU (Zero Passthrough Lock)**: Powered by the **Guesthouse GPU-PV** runtime. Windows uses the stock NVIDIA 617.42 driver on your NVIDIA GPU while Linux keeps using the same card, and the desktop opens in a zero-copy viewer that follows your monitor's resolution and refresh rate. Needs an NVIDIA GPU.
+- **Shared Clipboard**: Copy and paste text both ways between Linux and Windows in the shared GPU desktop as well as in FreeRDP. WinBoat sets it up in Windows by itself within about a minute of a VM start.
 
 ---
 
@@ -28,16 +29,19 @@ curl -fsSL https://raw.githubusercontent.com/QwertyMD/winboat/main/install.sh | 
 
 ---
 
-## Enabling Shared Dynamic GPU + Dynamic RAM Inside Windows
+## Enabling the Shared GPU Inside Windows
 
 1. Launch **WinBoat** and make sure **Shared GPU Runtime** is installed (from **Home** or **Configuration**).
-2. WinBoat automatically builds and attaches `winboat-drivers.iso` (containing `accel-virt`'s `avgpu.sys` + Vulkan loaders + fast-shutdown `balloon.sys`).
-3. Start your VM (safe mode keeps standard VGA active alongside the shared GPU so you never hit a black screen).
-4. Inside Windows (via **Desktop** or **VNC**), open the **WinBoat Drivers CD** and double-click **`install-drivers.bat`**.
-5. Reboot Windows when prompted.
-6. In WinBoat -> **Configuration** -> **Shared Dynamic GPU**, turn ON **Shared GPU Display Active (Driver Installed)**, save, and restart the VM.
+2. WinBoat builds `winboat-drivers.iso` with the NVIDIA driver and the Guesthouse display driver, and attaches it to the VM.
+3. Start the VM (after a fresh Windows install, restart it once from **Home**).
+4. In Windows, open the **WINBOAT_DRV** disc and double-click **`install-drivers.bat`**.
+5. WinBoat notices when the drivers are in. Click **Restart VM** on **Home** to finish. The disc is not attached any more after that.
 
-> **Note:** `accel-virt` uses Windows test signing (`testsigning on`), so WinBoat automatically uses non-Secure-Boot OVMF (`OVMF_CODE.4m.fd`) when Shared GPU mode is enabled.
+**If the clipboard does not work in the shared GPU desktop:** WinBoat v0.11.0 left out some of the runtime's files. **Configuration** says so when that is the case; click **Reinstall Runtime** there and restart the VM.
+
+> **Note:** The display driver uses Windows test signing (`testsigning on`), so WinBoat uses OVMF without Secure Boot when the shared GPU is enabled.
+
+> **License:** Guesthouse is a separate project under the RUXN Personal Use License 1.1. It is free for personal, non-commercial use only. Read the `LICENSE` file in the runtime folder before using it for anything else.
 
 ---
 

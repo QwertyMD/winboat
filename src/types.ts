@@ -1,5 +1,4 @@
 export type DisplayAdapter = "virtio" | "std" | "none";
-export type CpuPriority = "low" | "balanced" | "high";
 export type DiskBus = "auto" | "nvme" | "virtioblk" | "ahci";
 export type GpuMode = "shared" | "virtual";
 export type GpuVendor = "nvidia" | "amd" | "intel" | "other";
@@ -12,12 +11,6 @@ export enum MultiMonitorMode {
 }
 
 export type VmStatus = "Stopped" | "Starting" | "Running" | "Paused" | "Error";
-
-export type RdpArg = {
-    original?: string;
-    newArg: string;
-    isReplacement: boolean;
-};
 
 export type UsbPassthroughConfig = {
     vendorId: number;
@@ -47,22 +40,17 @@ export type VmConfig = {
     windowsVersion: string;
     windowsLanguage: string;
     dynamicCpu: boolean;
-    cpuPriority: CpuPriority;
     cpuCores: number;
     dynamicMemory: boolean;
-    ramMinGb: number;
     ramGb: number;
-    dynamicStorage: boolean;
     diskSpaceGb: number;
     diskBus: DiskBus;
-    autoGrowDisk: boolean;
     username: string;
     password: string;
     sharedFolderEnabled: boolean;
     sharedFolderPath: string;
     useVirtio: boolean;
     displayAdapter: DisplayAdapter;
-    vncEnabled: boolean;
     enableTpm: boolean;
     windowsIsoPath?: string | null;
     virtioIsoPath?: string | null;
@@ -73,9 +61,6 @@ export type VmConfig = {
 export type GpuConfig = {
     mode: GpuMode;
     hostGpuUuid?: string | null;
-    hybridMode: boolean;
-    vramReserveMib: number;
-    hostWindowMib: number;
     driverInstalled: boolean;
     displayDriverInstalled: boolean;
     vendorIdentityStaged: boolean;
@@ -84,10 +69,7 @@ export type GpuConfig = {
 
 export type RdpConfig = {
     scale: number;
-    smartcardEnabled: boolean;
-    rdpMonitoringEnabled: boolean;
     multiMonitor: MultiMonitorMode;
-    rdpArgs: RdpArg[];
 };
 
 export type AppConfig = {
@@ -95,8 +77,6 @@ export type AppConfig = {
     gpu: GpuConfig;
     rdp: RdpConfig;
     passedThroughDevices: UsbPassthroughConfig[];
-    advancedFeatures: boolean;
-    disableAnimations: boolean;
 };
 
 export type HostSpecs = {
@@ -117,11 +97,6 @@ export type HostSpecs = {
     vulkaninfoInstalled: boolean;
     systemdScopeAvailable: boolean;
     virtioIsoPath: string | null;
-};
-
-export type MemoryInfo = {
-    totalGb: number;
-    availableGb: number;
 };
 
 export type DiskSpaceInfo = {
@@ -149,7 +124,6 @@ export type Metrics = {
 export type VmStateSnapshot = {
     status: VmStatus | null;
     isOnline: boolean;
-    rdpConnected: boolean;
     metrics: Metrics;
     hostRamRssMb: number;
     ramActualMb: number;
@@ -159,6 +133,8 @@ export type VmStateSnapshot = {
     diskVirtualCeilingMb: number;
     activeCpuThreads: number;
     sharedGpuActive: boolean;
+    gpuDriversInstalled: boolean;
+    gpuRestartNeeded: boolean;
 };
 
 export type HostGpu = {
@@ -183,9 +159,9 @@ export type SharedGpuRuntime = {
     qemuDataDir: string | null;
     daemonBinary: string | null;
     screenBinary?: string | null;
-    checkBinary: string | null;
     displayDriverDir: string | null;
     guestScriptsDir: string | null;
+    clipboardReady: boolean;
     nvidiaDriverReady: boolean;
     nvidiaDriverVersion: string | null;
     missingItems: string[];
@@ -195,10 +171,11 @@ export type GpuOverview = {
     gpus: HostGpu[];
     selectedGpu: HostGpu | null;
     runtime: SharedGpuRuntime;
-    resolvedVramReserveMib: number;
-    resolvedHostWindowMib: number;
-    physAddressBits: number;
-    driversIsoReady: boolean;
+};
+
+export type DiskExpansion = {
+    newGb: number;
+    warning: string | null;
 };
 
 export type GpuRuntimeProgressEvent = {
@@ -209,13 +186,7 @@ export type GpuRuntimeProgressEvent = {
 export type InstallConfiguration = {
     windowsVersion: string;
     windowsLanguage: string;
-    dynamicCpu: boolean;
-    cpuCores: number;
-    dynamicMemory: boolean;
-    ramGb: number;
-    dynamicStorage: boolean;
     installFolder: string;
-    diskSpaceGb: number;
     username: string;
     password: string;
     windowsIsoPath?: string | null;

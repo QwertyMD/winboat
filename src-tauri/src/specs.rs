@@ -31,8 +31,7 @@ pub struct HostSpecs {
     pub virtio_iso_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct MemoryInfo {
     pub total_gb: f64,
     pub available_gb: f64,
@@ -283,20 +282,6 @@ pub fn get_disk_space_gb(path: &str) -> Result<DiskSpaceInfo, String> {
     })
 }
 
-pub fn is_path_writable(path: &str) -> bool {
-    let mut target = Path::new(path);
-    while !target.exists() {
-        let Some(p) = target.parent() else {
-            return false;
-        };
-        target = p;
-    }
-    let Ok(c_path) = CString::new(target.as_os_str().as_bytes()) else {
-        return false;
-    };
-    unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +292,5 @@ mod tests {
         assert!(mem.total_gb > 0.0);
         let disk = get_disk_space_gb("/tmp").unwrap();
         assert!(disk.total_gb > 0);
-        assert!(is_path_writable("/tmp"));
     }
 }

@@ -388,28 +388,6 @@ pub fn select_primary_gpu<'a>(
     gpus.first()
 }
 
-pub fn resolve_vram_reserve_mib(setting_mib: u32, total_vram_mib: u64) -> u32 {
-    if setting_mib > 0 {
-        let least = 256_u64;
-        let max_allowed = total_vram_mib.saturating_sub(512).max(least);
-        return (setting_mib as u64).clamp(least, max_allowed) as u32;
-    }
-    if total_vram_mib == 0 {
-        return 1024;
-    }
-    let auto_reserve = (total_vram_mib / 8).max(1024);
-    auto_reserve.min(total_vram_mib / 2) as u32
-}
-
-pub fn resolve_host_window_mib(setting_mib: u32, vram_mib: u64, phys_bits: u32) -> u32 {
-    if setting_mib > 0 {
-        return setting_mib.clamp(1024, 16384);
-    }
-    let base = if vram_mib > 0 { vram_mib } else { 4096 };
-    let cap = if phys_bits <= 39 { 4096 } else { 8192 };
-    base.clamp(2048, cap) as u32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,14 +436,5 @@ GPU2:
             gpus[1].vulkan_uuid.as_deref(),
             Some("60270462-2264-2a5f-8f5e-06e54db2f04b")
         );
-    }
-
-    #[test]
-    fn resolves_vram_reserve_and_host_window_safely() {
-        assert_eq!(resolve_vram_reserve_mib(0, 8188), 1024);
-        assert_eq!(resolve_vram_reserve_mib(0, 16384), 2048);
-        assert_eq!(resolve_vram_reserve_mib(512, 8188), 512);
-        assert_eq!(resolve_host_window_mib(0, 8188, 39), 4096);
-        assert_eq!(resolve_host_window_mib(0, 8188, 46), 8188);
     }
 }

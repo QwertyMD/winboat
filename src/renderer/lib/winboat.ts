@@ -11,7 +11,6 @@ export class Winboat {
     vmActionLoading: Ref<boolean> = ref(false);
     lastError: Ref<string | null> = ref(null);
     lastNotice: Ref<string | null> = ref(null);
-    rdpConnected: Ref<boolean> = ref(false);
     hostRamRssMb: Ref<number> = ref(0);
     ramActualMb: Ref<number> = ref(0);
     ramCeilingMb: Ref<number> = ref(0);
@@ -20,6 +19,8 @@ export class Winboat {
     diskVirtualCeilingMb: Ref<number> = ref(0);
     activeCpuThreads: Ref<number> = ref(0);
     sharedGpuActive: Ref<boolean> = ref(false);
+    gpuDriversInstalled: Ref<boolean> = ref(false);
+    gpuRestartNeeded: Ref<boolean> = ref(false);
 
     metrics: Ref<Metrics> = ref<Metrics>({
         cpu: { usage: 0, frequency: 0 },
@@ -50,7 +51,6 @@ export class Winboat {
     #applySnapshot(snapshot: Awaited<ReturnType<typeof api.getVmState>>) {
         this.vmStatus.value = snapshot.status ?? "Stopped";
         this.isOnline.value = snapshot.isOnline;
-        this.rdpConnected.value = snapshot.rdpConnected;
         this.hostRamRssMb.value = snapshot.hostRamRssMb;
         this.ramActualMb.value = snapshot.ramActualMb;
         this.ramCeilingMb.value = snapshot.ramCeilingMb;
@@ -59,6 +59,8 @@ export class Winboat {
         this.diskVirtualCeilingMb.value = snapshot.diskVirtualCeilingMb;
         this.activeCpuThreads.value = snapshot.activeCpuThreads;
         this.sharedGpuActive.value = snapshot.sharedGpuActive;
+        this.gpuDriversInstalled.value = snapshot.gpuDriversInstalled;
+        this.gpuRestartNeeded.value = snapshot.gpuRestartNeeded;
 
         const cur = this.metrics.value;
         const next = snapshot.metrics;
@@ -159,10 +161,9 @@ export class Winboat {
         this.lastError.value = null;
         try {
             await api.openVmConsole();
-            const gpu = WinboatConfig.getInstance().config.gpu;
-            if (gpu.mode === "shared" && gpu.driverInstalled && this.isOnline.value) {
+            if (this.sharedGpuActive.value && this.isOnline.value) {
                 this.lastNotice.value =
-                    "Note: QEMU VNC only displays BIOS/boot while Shared GPU Display is active (frames stay on your host GPU). Click Desktop for the live hardware-accelerated Windows screen, or turn off 'Shared GPU Display Active' for VNC Safe Mode.";
+                    "VNC shows only the boot screen once Windows uses the shared GPU display. Click Desktop for the live Windows screen, or set GPU Mode to 'virtual' and restart the VM to use VNC.";
             }
         } catch (e) {
             this.lastError.value = String(e);

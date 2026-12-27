@@ -98,7 +98,7 @@
                 <button
                     :title="vncButtonTitle"
                     class="flex flex-row items-center gap-2 px-3 py-2.5 rounded-xl bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/30 text-sky-100 font-medium transition"
-                    v-if="winboat.vmStatus.value === 'Running' && wbConfig.config.vm.vncEnabled"
+                    v-if="winboat.vmStatus.value === 'Running'"
                     @click="winboat.openVnc()"
                 >
                     <Icon class="size-6" icon="mdi:monitor-eye"></Icon>
@@ -172,21 +172,17 @@
             </x-button>
         </x-card>
         <x-card
-            v-else-if="wbConfig.config.gpu.mode === 'shared' && gpuOverview?.runtime.installed && (!wbConfig.config.gpu.driverInstalled || !wbConfig.config.gpu.displayDriverInstalled || !wbConfig.config.gpu.vendorIdentityStaged)"
+            v-else-if="gpuSetupHint"
             class="mt-4 bg-sky-950/30 border border-sky-400/30 p-3 flex flex-row items-center justify-between gap-4 text-sm text-sky-100"
         >
-            <span v-if="wbConfig.config.gpu.driverInstalled && wbConfig.config.gpu.displayDriverInstalled && !wbConfig.config.gpu.vendorIdentityStaged">
-                One final 4-second step so browsers &amp; games use your RTX GPU instead of CPU: run <code>D:\install-drivers.bat</code> inside Windows, then click <strong>Activate Full GPU Speed</strong>.
-            </span>
-            <span v-else>
-                Run <code>D:\install-drivers.bat</code> inside Windows once to install NVIDIA 617.42 + the zero-copy 144 Hz <strong>GuesthouseDisplay</strong> driver + NVIDIA PCI identity, then click <strong>Activate Full GPU Speed</strong>.
-            </span>
+            <span>{{ gpuSetupHint.text }}</span>
             <x-button
-                :disabled="activatingGpu || winboat.vmActionLoading.value"
-                @click="activateSharedGpu()"
+                v-if="gpuSetupHint.restart"
+                :disabled="winboat.vmActionLoading.value"
+                @click="restartForGpu()"
                 class="shrink-0"
             >
-                <x-label>{{ activatingGpu ? "Saving..." : "Activate Full GPU Speed" }}</x-label>
+                <x-label>Restart VM</x-label>
             </x-button>
         </x-card>
 
@@ -214,9 +210,8 @@
                         {{ cpuSummaryText }}
                     </p>
                     <p class="!my-0 text-xs text-gray-400">
-                        Priority: {{ capitalize(wbConfig.config.vm.cpuPriority) }}
                         <span v-if="winboat.metrics.value.cpu.frequency > 0">
-                            · {{ (winboat.metrics.value.cpu.frequency / 1000).toFixed(2) }} GHz
+                            {{ (winboat.metrics.value.cpu.frequency / 1000).toFixed(2) }} GHz
                         </span>
                     </p>
                 </div>
@@ -273,7 +268,7 @@
                         <h2 class="my-0 text-xl">Storage</h2>
                     </div>
                     <p class="!my-0 text-sm text-gray-300">
-                        Host: {{ formatGb(winboat.diskHostActualMb.value) }} / {{ wbConfig.config.vm.diskSpaceGb }} GB
+                        Host: {{ formatGb(winboat.diskHostActualMb.value) }} / {{ winboat.diskVirtualCeilingMb.value / 1024 }} GB
                     </p>
                     <div class="flex flex-row gap-2 mt-1.5">
                         <button
@@ -312,7 +307,6 @@ const winboat = Winboat.getInstance();
 const wbConfig = WinboatConfig.getInstance();
 const gpuOverview = ref<GpuOverview | null>(null);
 const installingRuntime = ref(false);
-const activatingGpu = ref(false);
 const runtimeStatusMsg = ref("");
 const diskActionBusy = ref(false);
 const diskNotice = ref("");
@@ -325,16 +319,13 @@ const wallpaper = computed(() =>
 );
 
 const hasDynamicResources = computed(
-    () =>
-        wbConfig.config.vm.dynamicCpu ||
-        wbConfig.config.vm.dynamicMemory ||
-        wbConfig.config.vm.dynamicStorage,
+    () => wbConfig.config.vm.dynamicCpu || wbConfig.config.vm.dynamicMemory,
 );
 
 const cpuSummaryText = computed(() => {
     if (wbConfig.config.vm.dynamicCpu) {
-        const n = winboat.activeCpuThreads.value || wbConfig.config.vm.cpuCores;
-        return `Dynamic (${n} Host Threads)`;
+        const n = winboat.activeCpuThreads.value;
+        return n ? `Dynamic (${n} Host Threads)` : "Dynamic (All Host Threads)";
     }
     return `${wbConfig.config.vm.cpuCores} Cores (Fixed)`;
 });
@@ -343,43 +334,46 @@ const gpuBadgeText = computed(() => {
     if (!gpuOverview.value) return "Shared GPU";
     if (!gpuOverview.value.runtime.installed) return "GPU Setup Needed";
     const name = gpuOverview.value.selectedGpu?.name ?? "Shared GPU";
+    if (!winboat.gpuDriversInstalled.value) return `Drivers Needed: ${name}`;
+    if (winboat.gpuRestartNeeded.value) return `Restart Needed: ${name}`;
+    return `Shared: ${name}`;
+});
+
+/** What is left to do before Windows can use the GPU */
+const gpuSetupHint = computed<{ text: string; restart: boolean } | null>(() => {
+    const gpu = gpuOverview.value;
     if (
-        wbConfig.config.gpu.driverInstalled &&
-        wbConfig.config.gpu.displayDriverInstalled &&
-        wbConfig.config.gpu.vendorIdentityStaged
+        wbConfig.config.gpu.mode !== "shared" ||
+        !gpu?.runtime.installed ||
+        !gpu.gpus.some(g => g.vendor === "nvidia")
     ) {
-        if (wbConfig.config.gpu.hybridMode) {
-            const gpus = gpuOverview.value.gpus ?? [];
-            const hasBoth =
-                gpus.some(g => g.deviceType === "integrated") &&
-                gpus.some(g => g.deviceType === "discrete");
-            if (hasBoth) return `Shared: Hybrid (${name})`;
-        }
-        return `Shared: ${name} (Full GPU)`;
+        return null;
     }
-    if (wbConfig.config.gpu.driverInstalled && wbConfig.config.gpu.displayDriverInstalled) {
-        return `Unlock Browser/Game GPU: ${name}`;
+    const running = winboat.vmStatus.value === "Running";
+    if (winboat.gpuDriversInstalled.value) {
+        return running && winboat.gpuRestartNeeded.value
+            ? { text: "The GPU drivers are installed. Restart the VM to start using them.", restart: true }
+            : null;
     }
-    if (wbConfig.config.gpu.driverInstalled) {
-        return `Setup Display: ${name}`;
+    if (running && !winboat.sharedGpuActive.value) {
+        return { text: "Restart the VM to connect the GPU and the driver disc.", restart: true };
     }
-    return `Safe Mode: ${name}`;
+    return {
+        text: `${running ? "In" : "Start the VM. In"} Windows, open the WINBOAT_DRV disc and run install-drivers.bat once. WinBoat notices when it is done.`,
+        restart: false,
+    };
 });
 
 const vncButtonTitle = computed(() => "Open VNC Console");
 
 const gpuBadgeClass = computed(() => {
     if (!gpuOverview.value?.runtime.installed) return "bg-sky-700 text-sky-100";
-    if (wbConfig.config.gpu.driverInstalled) return "bg-emerald-600 text-white";
+    if (winboat.gpuDriversInstalled.value && !winboat.gpuRestartNeeded.value) return "bg-emerald-600 text-white";
     return "bg-amber-600 text-white";
 });
 
 function formatGb(mb: number): string {
     return `${(mb / 1024).toFixed(1)} GB`;
-}
-
-function capitalize(s: string): string {
-    return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 onMounted(async () => {
@@ -404,21 +398,11 @@ async function handleStart() {
     }
 }
 
-async function activateSharedGpu() {
-    activatingGpu.value = true;
+async function restartForGpu() {
     try {
-        wbConfig.config.gpu.driverInstalled = true;
-        wbConfig.config.gpu.displayDriverInstalled = true;
-        wbConfig.config.gpu.vendorIdentityStaged = true;
-        await wbConfig.save();
-        gpuOverview.value = await api.getGpuOverview();
-        if (winboat.vmStatus.value === "Running") {
-            await winboat.restartVm();
-        }
-    } catch (e) {
-        winboat.lastError.value = String(e);
-    } finally {
-        activatingGpu.value = false;
+        await winboat.restartVm();
+    } catch {
+        // Error captured in winboat.lastError
     }
 }
 
@@ -452,9 +436,10 @@ async function expandDisk() {
     diskActionBusy.value = true;
     diskNotice.value = "";
     try {
-        const newGb = await api.expandDiskCeiling(64);
+        const { newGb, warning } = await api.expandDiskCeiling(64);
         await wbConfig.refresh();
         diskNotice.value = `Disk ceiling expanded to ${newGb} GB (thin-provisioned).`;
+        if (warning) diskNotice.value += ` Windows does not use the new space yet: ${warning}`;
     } catch (e) {
         diskNotice.value = `Expand error: ${String(e)}`;
     } finally {

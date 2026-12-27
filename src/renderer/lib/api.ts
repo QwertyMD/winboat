@@ -4,7 +4,7 @@ import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import type {
     AppConfig,
-    CpuPriority,
+    DiskExpansion,
     DiskSpaceInfo,
     GpuOverview,
     GpuRuntimeProgressEvent,
@@ -12,7 +12,6 @@ import type {
     HostUsbDevice,
     InstallConfiguration,
     InstallProgressEvent,
-    MemoryInfo,
     SharedGpuRuntime,
     VmStateSnapshot,
 } from "../../types";
@@ -20,9 +19,7 @@ import type {
 export const api = {
     getHostUsername: () => invoke<string>("get_host_username"),
     getHostSpecs: () => invoke<HostSpecs>("get_host_specs_cmd"),
-    getMemoryInfo: () => invoke<MemoryInfo>("get_memory_info_cmd"),
     getDiskSpace: (path: string) => invoke<DiskSpaceInfo>("get_disk_space_cmd", { path }),
-    checkPathWritable: (path: string) => invoke<boolean>("check_path_writable_cmd", { path }),
     getLogPaths: () => invoke<[string, string]>("get_log_paths"),
     isInstalled: () => invoke<boolean>("is_installed_cmd"),
     getConfig: () => invoke<AppConfig>("get_config_cmd"),
@@ -42,11 +39,9 @@ export const api = {
 
     getGpuOverview: () => invoke<GpuOverview>("get_gpu_overview_cmd"),
     installSharedGpuRuntime: () => invoke<SharedGpuRuntime>("install_shared_gpu_runtime_cmd"),
-    buildGuestDriversIso: () => invoke<string>("build_guest_drivers_iso_cmd"),
 
-    setCpuPriority: (priority: CpuPriority) => invoke<void>("set_cpu_priority_cmd", { priority }),
     reclaimDiskSpace: () => invoke<string>("reclaim_disk_space_cmd"),
-    expandDiskCeiling: (addGb: number) => invoke<number>("expand_disk_ceiling_cmd", { addGb }),
+    expandDiskCeiling: (addGb: number) => invoke<DiskExpansion>("expand_disk_ceiling_cmd", { addGb }),
 
     listUsbDevices: () => invoke<HostUsbDevice[]>("list_usb_devices_cmd"),
     addUsbPassthrough: (device: HostUsbDevice) => invoke<void>("add_usb_passthrough_cmd", { device }),

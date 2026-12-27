@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-use crate::config::{log_line, save_config, AppConfig, GpuMode};
+use crate::config::{log_line, AppConfig, GpuMode, VmConfig};
 use crate::constants::{
     drivers_iso_path, gpupv_control_dir, gpupv_daemon_log_path, gpupv_daemon_pid_path,
     gpupv_notes_dir, gpupv_project_dir, gpupv_run_dir, guesthouse_store_dir, oem_iso_path,
@@ -31,10 +31,13 @@ use crate::guest::guest_extend_storage_sync;
 use crate::qemu::args::{build_qemu_args, GpuPvLaunchSpec, QemuLaunchSpec};
 use crate::qemu::qmp::QmpClient;
 use crate::resources::cpu::{
-    detect_phys_address_bits, resolve_vm_cpu_count, systemd_user_scope_available,
+    detect_core_groups, detect_phys_address_bits, place_vcpu_threads, resolve_vm_cpu_count,
+    systemd_user_scope_available, CoreGroups,
 };
 use crate::resources::memory::{read_host_memory_mib, resolve_vm_ram_ceiling_mib};
-use crate::resources::storage::{expand_disk_offline, resolve_disk_bus};
+use crate::resources::storage::{
+    bytes_to_gb_ceil, expand_disk_offline, read_disk_image_info, resolve_disk_bus,
+};
 use crate::specs::find_ovmf_paths;
 
 const GPUPV_WINDOW_FD: RawFd = 12;
@@ -108,6 +111,14 @@ pub enum VmStatus {
     Error,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskExpansion {
+    pub new_gb: u32,
+    /// Why Windows doesn't use the new space yet.
+    pub warning: Option<String>,
+}
+
 #[derive(Default)]
 struct ProcHandles {
     qemu: Option<Child>,
@@ -115,6 +126,8 @@ struct ProcHandles {
     gpupv_daemon: Option<Child>,
     last_error: Option<String>,
     shared_gpu_active: bool,
+    /// Whether this start gave Windows NVIDIA's PCI number. Unknown for a VM from an earlier run.
+    gpu_identity: Option<bool>,
     active_cpu_threads: u32,
     ram_ceiling_mb: u64,
 }
@@ -165,6 +178,10 @@ impl QemuManager {
             guard.active_cpu_threads,
             guard.ram_ceiling_mb,
         )
+    }
+
+    pub async fn started_without_gpu_identity(&self) -> bool {
+        self.handles.lock().await.gpu_identity == Some(false)
     }
 
     fn tail_file(path: &Path, lines_count: usize) -> String {
@@ -264,7 +281,47 @@ impl QemuManager {
         if matches!(self.get_status().await, VmStatus::Running | VmStatus::Paused) {
             return Ok("VM is already running.".to_string());
         }
+        let started = self.launch_vm(config, install_mode).await;
+        if started.is_err() {
+            // The GPU daemon and swtpm start before QEMU, and hold the card and the TPM without it
+            let mut guard = self.handles.lock().await;
+            Self::stop_aux_children(&mut guard).await;
+        }
+        started
+    }
 
+    /// Only affects speed, so a failure is logged and the VM keeps running
+    async fn place_vcpus(groups: &CoreGroups) {
+        let mut outcome = Err("QMP was not ready".to_string());
+        for _ in 0..10 {
+            let threads = match QmpClient::connect(&qmp_sock_path()).await {
+                Ok(mut qmp) => qmp.query_vcpu_threads().await,
+                Err(err) => Err(err),
+            };
+            match threads {
+                Ok(ids) => {
+                    outcome = place_vcpu_threads(&ids, groups).map(|()| ids.len());
+                    break;
+                }
+                Err(err) => outcome = Err(err),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let (level, message) = match outcome {
+            Ok(count) => (
+                "INFO",
+                format!(
+                    "Placed {count} vCPUs on a hybrid CPU ({} performance, {} efficiency threads)",
+                    groups.performance.len(),
+                    groups.efficiency.len()
+                ),
+            ),
+            Err(err) => ("WARN", format!("vCPUs stay wherever the host puts them: {err}")),
+        };
+        log_line(&winboat_log_path(), level, &message);
+    }
+
+    async fn launch_vm(&self, config: &AppConfig, install_mode: bool) -> Result<String, String> {
         let install_dir = PathBuf::from(&config.vm.install_folder);
         fs::create_dir_all(&install_dir)
             .map_err(|e| format!("Failed creating install dir: {e}"))?;
@@ -312,11 +369,7 @@ impl QemuManager {
                     let _ = ensure_nvidia_guest_driver(None)?;
                     write_nvidia_setup_json(bdf)?;
 
-                    if config.gpu.attach_drivers_iso
-                        || !config.gpu.driver_installed
-                        || !config.gpu.display_driver_installed
-                        || !config.gpu.vendor_identity_staged
-                    {
+                    if config.gpu.attach_drivers_iso || !config.gpu.guest_drivers_ready() {
                         let iso_path = drivers_iso_path();
                         match build_guest_drivers_iso(&runtime, Some(gpu), &iso_path) {
                             Ok(_) => {
@@ -572,8 +625,8 @@ impl QemuManager {
             .try_clone()
             .map_err(|e| format!("Failed cloning log fd: {e}"))?;
 
-        // Do not wrap GPU-PV QEMU in systemd-run when passing inherited memfds via pre_exec
-        let use_scope = !shared_gpu_active && systemd_user_scope_available();
+        // systemd-run --scope execs QEMU in place, so the memfds from pre_exec and the pid carry over
+        let use_scope = systemd_user_scope_available();
         let mut qemu_cmd = if use_scope {
             let mut c = Command::new("systemd-run");
             c.args([
@@ -582,7 +635,7 @@ impl QemuManager {
                 "--quiet",
                 &format!("--unit={SYSTEMD_VM_SCOPE_UNIT}"),
                 "-p",
-                &format!("CPUWeight={}", config.vm.cpu_priority.systemd_weight()),
+                "CPUWeight=100",
                 "-p",
                 "CollectMode=inactive-or-failed",
                 "--",
@@ -625,9 +678,14 @@ impl QemuManager {
             return Err(err_msg);
         }
 
+        if let Some(groups) = detect_core_groups() {
+            Self::place_vcpus(&groups).await;
+        }
+
         let mut guard = self.handles.lock().await;
         guard.last_error = None;
         guard.shared_gpu_active = shared_gpu_active;
+        guard.gpu_identity = Some(config.gpu.vendor_identity_staged);
         guard.active_cpu_threads = cpu_count;
         guard.ram_ceiling_mb = effective_ram_mb;
         guard.qemu = Some(child);
@@ -710,23 +768,32 @@ impl QemuManager {
         qmp.cont().await
     }
 
-    pub async fn expand_disk(&self, cfg: &mut AppConfig, add_gb: u32) -> Result<u32, String> {
-        let new_gb = cfg.vm.disk_space_gb.saturating_add(add_gb);
+    /// Adds to the disk's own size, which the config can be behind on: a size worked out from a
+    /// stale config could be smaller than the disk and cut off its end.
+    pub async fn expand_disk(&self, vm: &VmConfig, add_gb: u32) -> Result<DiskExpansion, String> {
+        let disk = vm.disk_path.clone();
+        let info = tokio::task::spawn_blocking(move || read_disk_image_info(&disk))
+            .await
+            .map_err(|e| e.to_string())??;
+        let new_gb = bytes_to_gb_ceil(info.virtual_bytes).saturating_add(add_gb);
         let status = self.get_status().await;
+        let mut warning = None;
         if matches!(status, VmStatus::Running | VmStatus::Paused) {
             let size_bytes = (new_gb as u64) * 1024 * 1024 * 1024;
             let mut qmp = QmpClient::connect(&qmp_sock_path()).await?;
             qmp.block_resize("disk0", size_bytes).await?;
-            let _ = tokio::task::spawn_blocking(guest_extend_storage_sync).await;
+            warning = tokio::task::spawn_blocking(guest_extend_storage_sync)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+                .err();
         } else {
-            let disk = cfg.vm.disk_path.clone();
-            tokio::task::spawn_blocking(move || expand_disk_offline(&disk, new_gb))
+            let disk = vm.disk_path.clone();
+            tokio::task::spawn_blocking(move || expand_disk_offline(&disk, &info.format, new_gb))
                 .await
                 .map_err(|e| e.to_string())??;
         }
-        cfg.vm.disk_space_gb = new_gb;
-        save_config(cfg)?;
-        Ok(new_gb)
+        Ok(DiskExpansion { new_gb, warning })
     }
 
     pub async fn reset_winboat(&self, config: &AppConfig) -> Result<(), String> {

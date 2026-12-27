@@ -86,6 +86,23 @@ impl QmpClient {
         Ok(ret.get("running").and_then(|v| v.as_bool()).unwrap_or(false))
     }
 
+    /// Host thread ids of the vCPUs, in vCPU order
+    pub async fn query_vcpu_threads(&mut self) -> Result<Vec<i32>, String> {
+        let ret = self.execute("query-cpus-fast", None).await?;
+        let mut vcpus: Vec<(i64, i32)> = ret
+            .as_array()
+            .ok_or_else(|| "Unexpected query-cpus-fast response".to_string())?
+            .iter()
+            .filter_map(|cpu| {
+                let index = cpu.get("cpu-index")?.as_i64()?;
+                let thread_id = cpu.get("thread-id")?.as_i64()?;
+                Some((index, i32::try_from(thread_id).ok()?))
+            })
+            .collect();
+        vcpus.sort_unstable();
+        Ok(vcpus.into_iter().map(|(_, thread_id)| thread_id).collect())
+    }
+
     pub async fn query_balloon(&mut self) -> Result<u64, String> {
         let ret = self.execute("query-balloon", None).await?;
         ret.get("actual")
@@ -238,6 +255,14 @@ mod tests {
                 .write_all(b"{\"return\":{\"last-update\":123,\"stats\":{\"stat-total-memory\":12884901888,\"stat-free-memory\":4294967296,\"stat-available-memory\":5368709120}}}\n")
                 .await
                 .unwrap();
+
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.contains("query-cpus-fast"));
+            write_h
+                .write_all(b"{\"return\":[{\"cpu-index\":1,\"thread-id\":41},{\"cpu-index\":0,\"thread-id\":40}]}\n")
+                .await
+                .unwrap();
         });
 
         let mut client = QmpClient::connect(&sock).await.unwrap();
@@ -246,6 +271,7 @@ mod tests {
         let stats = client.query_balloon_stats().await.unwrap();
         assert_eq!(stats.available_bytes, Some(5_368_709_120));
         assert_eq!(stats.free_bytes, Some(4_294_967_296));
+        assert_eq!(client.query_vcpu_threads().await.unwrap(), vec![40, 41]);
         server.await.unwrap();
         let _ = std::fs::remove_file(&sock);
     }

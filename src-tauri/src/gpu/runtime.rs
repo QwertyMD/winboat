@@ -9,6 +9,7 @@ use crate::constants::{
     drivers_iso_root_dir, gpu_runtime_dir, guesthouse_machine_json_path, guesthouse_store_dir,
 };
 use crate::gpu::vulkan::{GpuVendor, HostGpu};
+use crate::guest_tools::{clipboard_guest_files, missing_clipboard_files};
 use crate::qemu::iso::build_iso_from_dir;
 
 const GUESTHOUSE_RELEASES_API: &str =
@@ -42,6 +43,8 @@ const RUNTIME_KEEP_TOP: &[&str] = &[
     "LIBRARIES.txt",
 ];
 
+/// What the driver ISO takes from the runtime's `guest` folder. The files the desktop clipboard needs
+/// are kept as well.
 const RUNTIME_KEEP_GUEST: &[&str] = &[
     "nv-files.ps1",
     "nv-profiles.ps1",
@@ -50,7 +53,6 @@ const RUNTIME_KEEP_GUEST: &[&str] = &[
     "guesthouse-guest.exe",
     "console.ps1",
     "setmode.ps1",
-    "window-speed.ps1",
     "gpu-identity.ps1",
 ];
 
@@ -77,7 +79,9 @@ pub fn prune_guesthouse_runtime(prefix: &Path) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if RUNTIME_KEEP_GUEST.contains(&name_str.as_ref()) {
+            if RUNTIME_KEEP_GUEST.contains(&name_str.as_ref())
+                || clipboard_guest_files().any(|kept| kept == name_str)
+            {
                 continue;
             }
             let path = entry.path();
@@ -101,9 +105,10 @@ pub struct SharedGpuRuntime {
     pub qemu_data_dir: Option<String>,
     pub daemon_binary: Option<String>,
     pub screen_binary: Option<String>,
-    pub check_binary: Option<String>,
     pub display_driver_dir: Option<String>,
     pub guest_scripts_dir: Option<String>,
+    /// Whether the runtime has what the desktop viewer's clipboard needs in Windows.
+    pub clipboard_ready: bool,
     pub nvidia_driver_ready: bool,
     pub nvidia_driver_version: Option<String>,
     pub missing_items: Vec<String>,
@@ -174,7 +179,6 @@ fn check_prefix(prefix: &Path, source_label: &str) -> SharedGpuRuntime {
     let data_dir = prefix.join("qemu/pc-bios");
     let daemon = prefix.join("guesthouse-daemon");
     let screen_bin = prefix.join("guesthouse-screen");
-    let check_bin = prefix.join("guesthouse-check");
     let display_drv = prefix.join("display-driver");
     let guest_dir = prefix.join("guest");
 
@@ -216,15 +220,13 @@ fn check_prefix(prefix: &Path, source_label: &str) -> SharedGpuRuntime {
         screen_binary: screen_bin
             .is_file()
             .then(|| screen_bin.to_string_lossy().to_string()),
-        check_binary: check_bin
-            .is_file()
-            .then(|| check_bin.to_string_lossy().to_string()),
         display_driver_dir: display_drv
             .is_dir()
             .then(|| display_drv.to_string_lossy().to_string()),
         guest_scripts_dir: guest_dir
             .is_dir()
             .then(|| guest_dir.to_string_lossy().to_string()),
+        clipboard_ready: missing_clipboard_files(&guest_dir).is_empty(),
         nvidia_driver_ready,
         nvidia_driver_version,
         missing_items: missing,
@@ -906,6 +908,10 @@ pub fn build_guesthouse_machine_json(
         "refresh_hz": refresh_hz.max(30),
         "kind": "windows",
         "tpm": tpm,
+        // Off unless asked for: the viewer leaves the clipboard alone without it
+        "clipboard": true,
+        // Windows keeps its configured size and refresh rate instead of taking the window's
+        "window_size_off": true,
     })
 }
 
@@ -1064,8 +1070,8 @@ if (Test-Path $IdScript) {
     Write-Host "      Warning: guest\gpu-identity.ps1 not found on ISO." -ForegroundColor DarkYellow
 }
 
-# 6. Enable zero-copy windowed D3D flip-model upgrade, Media Foundation NVENC/NVDEC, & RDP policies
-Write-Host "[6/6] Optimizing windowed Direct3D, Media Foundation video codecs, & RDP policies..." -ForegroundColor Yellow
+# 6. Enable Media Foundation NVENC/NVDEC & RDP policies
+Write-Host "[6/6] Optimizing Media Foundation video codecs & RDP policies..." -ForegroundColor Yellow
 $CardIdPath = Join-Path $Root 'nv-card-id.txt'
 $MfScript = Join-Path $GuestDir 'nv-media-foundation.ps1'
 if ((Test-Path $CardIdPath) -and (Test-Path $MfScript)) {
@@ -1075,11 +1081,6 @@ if ((Test-Path $CardIdPath) -and (Test-Path $MfScript)) {
         & { $card = $cardHex; . $MfScript } 2>&1 | Out-Host
     }
 }
-$WinSpeed = Join-Path $GuestDir 'window-speed.ps1'
-if (Test-Path $WinSpeed) {
-    $on = $true
-    & $WinSpeed | Out-Host
-}
 $RdpPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
 New-Item -Path $RdpPolicy -Force | Out-Null
 New-ItemProperty -LiteralPath $RdpPolicy -Name 'bEnumerateHWBeforeSW' -PropertyType DWord -Value 1 -Force | Out-Null
@@ -1088,7 +1089,7 @@ New-ItemProperty -LiteralPath $RdpPolicy -Name 'AVC444ModePreferred' -PropertyTy
 New-ItemProperty -LiteralPath $RdpPolicy -Name 'AVCHardwareEncodePreferred' -PropertyType DWord -Value 1 -Force | Out-Null
 
 Write-Host ""
-Write-Host "DONE! Click 'Activate Full GPU Speed' (or 'Mark Installed') in WinBoat to restart with NVIDIA PCI identity (10DE:2BFE)." -ForegroundColor Green
+Write-Host "DONE! WinBoat notices this within a minute. Click 'Restart VM' there to finish." -ForegroundColor Green
 "#;
 
 fn symlink_or_copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
@@ -1145,17 +1146,7 @@ pub fn build_guest_drivers_iso(
     if let Some(ref guest_dir) = runtime.guest_scripts_dir {
         let gdst = root.join("guest");
         fs::create_dir_all(&gdst).map_err(|e| format!("Failed creating guest dir: {e}"))?;
-        for fname in [
-            "nv-files.ps1",
-            "nv-profiles.ps1",
-            "nv-media-foundation.ps1",
-            "nvapi64.dll",
-            "guesthouse-guest.exe",
-            "console.ps1",
-            "setmode.ps1",
-            "window-speed.ps1",
-            "gpu-identity.ps1",
-        ] {
+        for fname in RUNTIME_KEEP_GUEST {
             let src = Path::new(guest_dir).join(fname);
             if src.is_file() {
                 let _ = fs::copy(&src, gdst.join(fname));
@@ -1325,7 +1316,9 @@ nvapi.dll
         assert_eq!(val["refresh_hz"], 144);
         assert_eq!(val["kind"], "windows");
         assert_eq!(val["tpm"], true);
-        assert_eq!(val.as_object().unwrap().len(), 9);
+        assert_eq!(val["clipboard"], true);
+        assert_eq!(val["window_size_off"], true);
+        assert_eq!(val.as_object().unwrap().len(), 11);
     }
 
     #[test]
@@ -1336,7 +1329,8 @@ nvapi.dll
         assert!(INSTALL_DRIVERS_PS1.contains("gpu-identity.ps1"));
         assert!(INSTALL_DRIVERS_PS1.contains("10DE"));
         assert!(INSTALL_DRIVERS_PS1.contains("2BFE"));
-        assert!(INSTALL_DRIVERS_PS1.contains("window-speed.ps1"));
+        // It forces the flip model on every program, which turns transparent windows black
+        assert!(!INSTALL_DRIVERS_PS1.contains("window-speed.ps1"));
         assert!(INSTALL_DRIVERS_PS1.contains("nv-media-foundation.ps1"));
         assert!(INSTALL_DRIVERS_PS1.contains("nv-card-id.txt"));
         assert!(INSTALL_DRIVERS_PS1.contains("bEnumerateHWBeforeSW"));
@@ -1354,9 +1348,13 @@ nvapi.dll
         fs::write(dir.join("guesthouse"), b"app").unwrap();
         fs::write(dir.join("guest/gpu-identity.ps1"), b"id").unwrap();
         fs::write(dir.join("guest/unused.ps1"), b"x").unwrap();
+        for name in clipboard_guest_files() {
+            fs::write(dir.join("guest").join(name), b"c").unwrap();
+        }
 
         prune_guesthouse_runtime(&dir);
 
+        assert!(missing_clipboard_files(&dir.join("guest")).is_empty());
         assert!(dir.join("guesthouse-daemon").exists());
         assert!(dir.join("guesthouse-screen").exists());
         assert!(dir.join("qemu").exists());

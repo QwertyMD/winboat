@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -39,10 +38,6 @@ type Metrics struct {
 		Total      uint64  `json:"total"`      // MB
 		Percentage float64 `json:"percentage"` // %
 	} `json:"disk"`
-}
-
-type RDPStatusResponse struct {
-	RdpConnection bool `json:"rdpConnected"`
 }
 
 func getHealth(w http.ResponseWriter, r *http.Request) {
@@ -102,25 +97,6 @@ func getMetrics(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(metrics)
 }
 
-func getRdpConnectedStatus(w http.ResponseWriter, r *http.Request) {
-	cmd := exec.Command("quser.exe")
-	output, err := cmd.Output()
-	if err != nil {
-		http.Error(w, "Failed to execute quser.exe: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	hasRdpSession := strings.Contains(strings.ToLower(string(output)), "active") &&
-		strings.Contains(strings.ToLower(string(output)), "rdp")
-
-	response := RDPStatusResponse{
-		RdpConnection: hasRdpSession,
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(response)
-}
-
 func trimStorage(w http.ResponseWriter, r *http.Request) {
 	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
 		"Optimize-Volume -DriveLetter C -ReTrim -Verbose")
@@ -156,6 +132,8 @@ func main() {
 		log.Fatal("Failed to load guest token: token is empty")
 	}
 
+	removeFlipOverrides()
+
 	auth := guestauth.Middleware(token)
 	protected := func(handler http.HandlerFunc) http.Handler {
 		return auth(handler)
@@ -165,9 +143,10 @@ func main() {
 	r.HandleFunc("/health", getHealth).Methods("GET")
 	r.Handle("/version", protected(getVersion)).Methods("GET")
 	r.Handle("/metrics", protected(getMetrics)).Methods("GET")
-	r.Handle("/rdp/status", protected(getRdpConnectedStatus)).Methods("GET")
+	r.Handle("/gpu-drivers", protected(getGpuDrivers)).Methods("GET")
 	r.Handle("/storage/trim", protected(trimStorage)).Methods("POST")
 	r.Handle("/storage/extend", protected(extendStorage)).Methods("POST")
+	r.Handle("/guest-tools", protected(installGuestTools)).Methods("POST")
 
 	srv := &http.Server{
 		Addr:              ":7148",

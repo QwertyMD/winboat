@@ -1,7 +1,7 @@
 use crate::config::{AppConfig, DiskBus, DisplayAdapter};
 use crate::constants::{
-    GUEST_API_PORT, GUEST_RDP_PORT, GUEST_UPDATE_PORT, HOST_API_PORT, HOST_RDP_PORT,
-    HOST_UPDATE_PORT, HOST_VNC_DISPLAY,
+    GUESTHOUSE_AGENT_PORT, GUEST_API_PORT, GUEST_RDP_PORT, GUEST_UPDATE_PORT, HOST_API_PORT,
+    HOST_RDP_PORT, HOST_UPDATE_PORT, HOST_VNC_DISPLAY,
 };
 use crate::gpu::runtime::{
     GPUPV_GLOBAL_INSTANCE, GPUPV_NVIDIA_DEVICE_ID, GPUPV_NVIDIA_VENDOR_ID, GPUPV_VGPU_INSTANCE,
@@ -225,6 +225,10 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
          hostfwd=tcp:127.0.0.1:{HOST_API_PORT}-:{GUEST_API_PORT},\
          hostfwd=tcp:127.0.0.1:{HOST_UPDATE_PORT}-:{GUEST_UPDATE_PORT}"
     );
+    if is_gpupv {
+        // Port 0 lets QEMU pick one, which the desktop viewer reads from QEMU's monitor
+        netdev.push_str(&format!(",hostfwd=tcp:127.0.0.1:0-:{GUESTHOUSE_AGENT_PORT}"));
+    }
     if vm.shared_folder_enabled && !vm.shared_folder_path.trim().is_empty() {
         if !crate::specs::command_exists("smbd") {
             return Err(
@@ -259,6 +263,10 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
             "ich9-intel-hda".to_string(),
             "-device".to_string(),
             "hda-duplex,audiodev=sound".to_string(),
+            // Guesthouse's agent only runs in a Windows that has this controller. The fixed slot
+            // is the one Guesthouse uses and leaves the other devices where Windows knows them.
+            "-device".to_string(),
+            "virtio-serial-pci,id=agent-serial,bus=pcie.0,addr=0x1d".to_string(),
         ]);
     } else {
         args.extend([
@@ -367,12 +375,10 @@ pub fn build_qemu_args(spec: &QemuLaunchSpec) -> Result<Vec<String>, String> {
     } else {
         args.extend(["-display".to_string(), "none".to_string()]);
     }
-    if vm.vnc_enabled || spec.install_mode {
-        args.extend([
-            "-vnc".to_string(),
-            format!("127.0.0.1:{HOST_VNC_DISPLAY}"),
-        ]);
-    }
+    args.extend([
+        "-vnc".to_string(),
+        format!("127.0.0.1:{HOST_VNC_DISPLAY}"),
+    ]);
 
     args.extend([
         "-qmp".to_string(),
@@ -476,6 +482,8 @@ mod tests {
         assert!(joined.contains("gpupv-render,channel=7a1e2f30-4c55-4d6e-9f10-0123456789ab,hostcaps=1,version=43"));
         assert!(!joined.contains("vendor-id="));
         assert!(joined.contains("ide-cd,drive=cddrv,bus=ide.3"));
+        assert!(joined.contains(",hostfwd=tcp:127.0.0.1:0-:8765"));
+        assert!(joined.contains("virtio-serial-pci,id=agent-serial,bus=pcie.0,addr=0x1d"));
         assert!(!joined.contains("virtio-balloon-pci"));
         assert!(!joined.contains("virtio-gpu-av-pci"));
 

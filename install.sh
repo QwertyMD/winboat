@@ -138,8 +138,16 @@ if $INSTALL_SHARED_GPU; then
             ! -name guesthouse-guest.exe \
             ! -name console.ps1 \
             ! -name setmode.ps1 \
-            ! -name window-speed.ps1 \
             ! -name gpu-identity.ps1 \
+            ! -name session.ps1 \
+            ! -name helper-link.ps1 \
+            ! -name handover.ps1 \
+            ! -name uninstall.ps1 \
+            ! -name guest-rights.ps1 \
+            ! -name guest-tools.ps1 \
+            ! -name helper-start.ps1 \
+            ! -name helper-stop.ps1 \
+            ! -name clipboard-ask.ps1 \
             -exec rm -rf {} +
     fi
     echo "$GH_TAG" > "$RT_STAGE/VERSION"

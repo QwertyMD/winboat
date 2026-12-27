@@ -1,4 +1,3 @@
-use serde::Serialize;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -24,18 +23,8 @@ pub struct BalloonReading {
     pub host_total_mib: u64,
     pub guest_max_mib: u64,
     pub guest_actual_mib: u64,
-    pub guest_min_mib: u64,
     pub guest_usable_mib: Option<u64>,
     pub guest_went_silent: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct MemoryRuntimeState {
-    pub host_rss_mb: u64,
-    pub balloon_actual_mb: u64,
-    pub ram_ceiling_mb: u64,
-    pub balloon_driver_active: bool,
 }
 
 pub fn read_host_memory_mib() -> (u64, u64) {
@@ -90,9 +79,7 @@ pub fn resolve_vm_ram_ceiling_mib(
         return (vm.ram_gb.max(2) as u64) * 1024;
     }
     let base = compute_dynamic_ram_ceiling_mib(host_total_mib);
-    let floor = ((vm.ram_min_gb.max(2) as u64) * 1024)
-        .max(LEAST_GUEST_MIB)
-        .min(base);
+    let floor = LEAST_GUEST_MIB.min(base);
     if host_available_mib > 0 {
         let avail_cap =
             ((host_available_mib.saturating_sub(BOOT_HOST_HEADROOM_MIB)) / STEP_MIB) * STEP_MIB;
@@ -121,10 +108,7 @@ pub fn host_low_mib(host_total_mib: u64) -> u64 {
 }
 
 pub fn guest_floor_mib(reading: &BalloonReading) -> u64 {
-    let mut floor = reading
-        .guest_min_mib
-        .max(LEAST_GUEST_MIB)
-        .max(reading.guest_max_mib / 4);
+    let mut floor = LEAST_GUEST_MIB.max(reading.guest_max_mib / 4);
     if let Some(usable) = reading.guest_usable_mib {
         let used = reading.guest_actual_mib.saturating_sub(usable);
         floor = floor.max(used.saturating_add(GUEST_HEADROOM_MIB));
@@ -222,7 +206,6 @@ impl DynamicMemoryController {
         host_available_mib: u64,
         guest_max_mib: u64,
         guest_actual_mib: u64,
-        guest_min_mib: u64,
         guest_usable_mib: Option<u64>,
     ) -> Option<u64> {
         if guest_usable_mib.is_some() {
@@ -242,7 +225,6 @@ impl DynamicMemoryController {
             host_total_mib,
             guest_max_mib,
             guest_actual_mib,
-            guest_min_mib,
             guest_usable_mib,
             guest_went_silent: self.went_silent,
         };
@@ -283,7 +265,6 @@ mod tests {
     fn clamps_dynamic_ceiling_to_available_host_ram() {
         let mut vm = VmConfig::default();
         vm.dynamic_memory = true;
-        vm.ram_min_gb = 2;
         assert_eq!(resolve_vm_ram_ceiling_mib(&vm, 15_685, 12_288), 8_192);
         // 7500 - 3072 = 4428 -> rounded down to multiple of 256 = 4352
         assert_eq!(resolve_vm_ram_ceiling_mib(&vm, 15_685, 7_500), 4_352);
@@ -298,7 +279,6 @@ mod tests {
             host_total_mib: 16_000,
             guest_max_mib: 12_288,
             guest_actual_mib: 8_192,
-            guest_min_mib: 2_048,
             guest_usable_mib: Some(4_096),
             guest_went_silent: false,
         };
@@ -314,7 +294,6 @@ mod tests {
             host_total_mib: 16_000,
             guest_max_mib: 12_288,
             guest_actual_mib: 6_144,
-            guest_min_mib: 2_048,
             guest_usable_mib: Some(512),
             guest_went_silent: false,
         };
@@ -328,7 +307,6 @@ mod tests {
             host_total_mib: 16_000,
             guest_max_mib: 12_288,
             guest_actual_mib: 10_240,
-            guest_min_mib: 2_048,
             guest_usable_mib: Some(5_120),
             guest_went_silent: false,
         };
@@ -342,12 +320,12 @@ mod tests {
         let mut ctrl = DynamicMemoryController::default();
         // Idle guest with plenty of free host RAM right after first balloon report: deferred
         assert_eq!(
-            ctrl.plan_adjustment(16_000, 8_000, 8_192, 8_192, 2_048, Some(5_120)),
+            ctrl.plan_adjustment(16_000, 8_000, 8_192, 8_192, Some(5_120)),
             None
         );
         // Emergency host-pressure shrink still fires immediately even during boot grace
         let target = ctrl
-            .plan_adjustment(16_000, 1_500, 8_192, 8_192, 2_048, Some(4_096))
+            .plan_adjustment(16_000, 1_500, 8_192, 8_192, Some(4_096))
             .expect("host-pressure shrink should not be deferred");
         assert!(target < 8_192);
     }
@@ -359,7 +337,6 @@ mod tests {
             host_total_mib: 16_000,
             guest_max_mib: 12_288,
             guest_actual_mib: 8_192,
-            guest_min_mib: 2_048,
             guest_usable_mib: None,
             guest_went_silent: true,
         };

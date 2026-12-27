@@ -43,13 +43,15 @@ pub struct GuestServerVersion {
     pub build_time: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct RdpStatusResp {
-    #[serde(rename = "rdpConnected")]
-    rdp_connected: bool,
+/// Which parts of `install-drivers.ps1` are in Windows
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct GuestGpuDrivers {
+    pub nvidia: bool,
+    pub display: bool,
+    pub identity: bool,
 }
 
-fn read_token() -> Option<String> {
+pub(crate) fn read_token() -> Option<String> {
     fs::read_to_string(guest_token_path())
         .ok()
         .map(|s| s.trim().to_string())
@@ -80,17 +82,24 @@ pub fn guest_metrics_sync() -> Result<Metrics, String> {
         .map_err(|e| format!("metrics parse error: {e}"))
 }
 
-pub fn guest_rdp_status_sync() -> Result<bool, String> {
-    let url = format!("{}/rdp/status", guest_api_url());
-    let mut req = agent().get(&url);
+/// `None` if the guest server is from before it could tell
+pub fn guest_gpu_drivers_sync() -> Result<Option<GuestGpuDrivers>, String> {
+    let mut req = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(2))
+        .timeout_read(Duration::from_secs(25))
+        .build()
+        .get(&format!("{}/gpu-drivers", guest_api_url()));
     if let Some(tok) = read_token() {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
-    let resp = req.call().map_err(|e| format!("rdp status error: {e}"))?;
-    let parsed = resp
-        .into_json::<RdpStatusResp>()
-        .map_err(|e| format!("rdp status parse error: {e}"))?;
-    Ok(parsed.rdp_connected)
+    match req.call() {
+        Ok(resp) => resp
+            .into_json::<GuestGpuDrivers>()
+            .map(Some)
+            .map_err(|e| format!("gpu drivers parse error: {e}")),
+        Err(ureq::Error::Status(404 | 405, _)) => Ok(None),
+        Err(e) => Err(format!("gpu drivers error: {e}")),
+    }
 }
 
 pub fn guest_version_sync() -> Result<GuestServerVersion, String> {
@@ -118,7 +127,7 @@ fn post_storage_action(endpoint: &str, action_label: &str) -> Result<String, Str
         Ok(resp) => Ok(resp
             .into_string()
             .unwrap_or_else(|_| format!("{action_label} completed."))),
-        Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(405, _)) => Ok(format!(
+        Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(405, _)) => Err(format!(
             "Guest server in VM predates {endpoint}. Run inside Windows Admin PowerShell: {}",
             if endpoint.contains("trim") {
                 "Optimize-Volume -DriveLetter C -ReTrim"
@@ -142,7 +151,8 @@ pub fn push_guest_update_sync(zip_path: &Path) -> Result<(), String> {
     let bytes = fs::read(zip_path).map_err(|e| format!("Failed reading guest zip: {e}"))?;
     let url = format!("{}/update", guest_update_url());
     let mut req = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(30))
+        // The updater waits up to 60 s for the old server to stop and 45 s for the new one to answer
+        .timeout(Duration::from_secs(150))
         .build()
         .post(&url)
         .set("Content-Type", "application/zip");

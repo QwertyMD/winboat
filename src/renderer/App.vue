@@ -1,8 +1,5 @@
 <template>
-    <main
-        class="overflow-hidden relative w-screen h-screen"
-        :class="{ 'disable-animations': animationsDisabled }"
-    >
+    <main class="overflow-hidden relative w-screen h-screen">
         <!-- Decoration -->
         <div
             class="gradient-ball-left pointer-events-none absolute -z-10 left-0 bottom-0 translate-x-[-35%] translate-y-[35%] w-[70vw] aspect-square opacity-35"
@@ -26,13 +23,6 @@
             class="flex flex-row h-[calc(100vh-2rem)]"
         >
             <x-nav class="flex flex-col flex-none gap-0.5 w-72 bg-neutral-900/65 border-r border-white/10">
-                <div
-                    v-if="winboat.rdpConnected.value"
-                    class="w-full bg-gradient-to-r from-indigo-500 via-indigo-400 to-blue-500 text-white !mt-0 py-1 shadow-md shadow-indigo-500/50 transition-all duration-300 hover:brightness-105 flex flex-row items-center justify-center gap-2"
-                >
-                    <Icon class="size-5" icon="mdi:remote-desktop"></Icon>
-                    <span class="font-semibold text-center"> RDP Session Active </span>
-                </div>
                 <div class="flex flex-row gap-4 items-center p-4">
                     <img class="w-16 rounded-full" src="/img/pfp.svg" alt="Profile" />
                     <div>
@@ -84,20 +74,16 @@
 import { type RouteRecordRaw, RouterLink, useRouter } from "vue-router";
 import { routes } from "./router";
 import { Icon } from "@iconify/vue";
-import { computed, onMounted, ref } from "vue";
+import { onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./lib/api";
 import { Winboat } from "./lib/winboat";
-import { WinboatConfig } from "./lib/config";
 
 const $router = useRouter();
 const appVer = import.meta.env.VITE_APP_VERSION;
 const isDev = import.meta.env.DEV;
 const hostUsername = ref("user");
 const winboat = Winboat.getInstance();
-const wbConfig = WinboatConfig.getInstance();
-
-const animationsDisabled = computed(() => wbConfig.config.disableAnimations);
 
 onMounted(async () => {
     hostUsername.value = await api.getHostUsername();
@@ -160,13 +146,5 @@ dialog::backdrop {
 .fade-enter-from,
 .fade-leave-to {
     opacity: 0;
-}
-
-.disable-animations,
-.disable-animations *,
-.disable-animations *::before,
-.disable-animations *::after {
-    animation: none !important;
-    transition: none !important;
 }
 </style>

@@ -162,34 +162,13 @@
                         </div>
                     </div>
 
-                    <!-- Dynamic Resources -->
-                    <div v-if="currentStep.id === 'HARDWARE'" class="step-block">
+                    <!-- Shared Folder -->
+                    <div v-if="currentStep.id === 'SHARING'" class="step-block">
                         <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
 
-                        <x-checkbox :toggled="dynamicCpu" @toggle="dynamicCpu = !dynamicCpu">
-                            <x-label>Dynamic CPU sharing (all {{ specs.logicalCpus || specs.cpuCores }} host threads, no pinning)</x-label>
-                        </x-checkbox>
-                        <div v-if="!dynamicCpu">
-                            <label class="text-sm text-neutral-400">Fixed CPU Cores: {{ cpuCores }}</label>
-                            <x-slider :value="cpuCores" :min="2" :max="Math.max(2, specs.logicalCpus || specs.cpuCores)" step="1" @change="(e: any) => (cpuCores = Number(e.target.value))" />
-                        </div>
-
-                        <x-checkbox :toggled="dynamicMemory" @toggle="dynamicMemory = !dynamicMemory">
-                            <x-label>Dynamic Memory (balloon + returns idle RAM to Linux)</x-label>
-                        </x-checkbox>
-                        <div v-if="!dynamicMemory">
-                            <label class="text-sm text-neutral-400">Fixed RAM: {{ ramGb }} GB</label>
-                            <x-slider :value="ramGb" :min="MIN_VM_RAM_GB" :max="Math.max(MIN_VM_RAM_GB, Math.floor(specs.ramGb))" step="1" @change="(e: any) => (ramGb = Number(e.target.value))" />
-                        </div>
-
-                        <x-checkbox v-if="!useExistingDisk" :toggled="dynamicStorage" @toggle="dynamicStorage = !dynamicStorage">
-                            <x-label>Dynamic Thin-Provisioned Storage ({{ diskSpaceGb }} GB NVMe ceiling, auto-reclaim)</x-label>
-                        </x-checkbox>
-                        <div v-if="!useExistingDisk && !dynamicStorage">
-                            <label class="text-sm text-neutral-400">Disk Size: {{ diskSpaceGb }} GB</label>
-                            <x-slider :value="diskSpaceGb" :min="MIN_DISK_GB" :max="Math.max(MIN_DISK_GB, freeDiskGb)" step="8" @change="(e: any) => (diskSpaceGb = Number(e.target.value))" />
-                        </div>
-
+                        <p class="text-sm text-neutral-400 m-0">
+                            WinBoat picks the CPU, memory and disk amounts by itself. You can set your own CPU and memory later in Configuration.
+                        </p>
                         <x-checkbox :toggled="folderSharing" @toggle="folderSharing = !folderSharing">
                             <x-label>Share host folder with Windows</x-label>
                         </x-checkbox>
@@ -246,14 +225,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../lib/api";
 import { Winboat } from "../lib/winboat";
-import {
-    DEFAULT_DYNAMIC_DISK_GB,
-    MIN_DISK_GB,
-    MIN_HOST_RAM_GB,
-    MIN_VM_RAM_GB,
-    RECOMMENDED_VM_RAM_GB,
-    WINDOWS_VERSIONS,
-} from "../lib/constants";
+import { MIN_HOST_RAM_GB, WINDOWS_VERSIONS } from "../lib/constants";
 import type { HostSpecs, InstallConfiguration } from "../../types";
 
 const $router = useRouter();
@@ -262,7 +234,7 @@ const steps = [
     { id: "PREREQUISITES", title: "Pre-Requisites", icon: "line-md:check-all" },
     { id: "LOCATION", title: "Location & Media", icon: "line-md:folder-arrow-down-filled" },
     { id: "USER", title: "Windows & User", icon: "line-md:account" },
-    { id: "HARDWARE", title: "Dynamic Resources", icon: "famicons:hardware-chip-outline" },
+    { id: "SHARING", title: "Shared Folder", icon: "fluent:folder-link-32-filled" },
     { id: "INSTALL", title: "Installation", icon: "line-md:downloading-loop" },
 ];
 
@@ -299,12 +271,6 @@ const windowsVersion = ref("11");
 const username = ref("winboat");
 const password = ref("");
 const confirmPassword = ref("");
-const dynamicCpu = ref(true);
-const cpuCores = ref(4);
-const dynamicMemory = ref(true);
-const ramGb = ref(8);
-const dynamicStorage = ref(true);
-const diskSpaceGb = ref(DEFAULT_DYNAMIC_DISK_GB);
 const folderSharing = ref(false);
 const sharedFolderPath = ref("");
 const installing = ref(false);
@@ -366,10 +332,6 @@ onMounted(async () => {
     installFolder.value = `/home/${user}/winboat`;
     sharedFolderPath.value = `/home/${user}`;
     await refreshPrereqs();
-    const defaultCores = Math.max(4, Math.floor((specs.value.logicalCpus || specs.value.cpuCores) / 2));
-    cpuCores.value = Math.min(defaultCores, Math.max(2, specs.value.logicalCpus || specs.value.cpuCores));
-    const defaultRam = Math.max(RECOMMENDED_VM_RAM_GB, Math.min(8, Math.floor(specs.value.ramGb / 2)));
-    ramGb.value = Math.min(defaultRam, Math.max(MIN_VM_RAM_GB, Math.floor(specs.value.ramGb)));
     if (!virtioIsoPath.value && specs.value.virtioIsoPath) {
         virtioIsoPath.value = specs.value.virtioIsoPath;
     }
@@ -443,13 +405,7 @@ async function beginInstall() {
     const cfg: InstallConfiguration = {
         windowsVersion: windowsVersion.value,
         windowsLanguage: "English",
-        dynamicCpu: dynamicCpu.value,
-        cpuCores: cpuCores.value,
-        dynamicMemory: dynamicMemory.value,
-        ramGb: ramGb.value,
-        dynamicStorage: dynamicStorage.value,
         installFolder: installFolder.value,
-        diskSpaceGb: diskSpaceGb.value,
         username: username.value,
         password: password.value,
         windowsIsoPath: useExistingDisk.value ? null : windowsIsoPath.value,

@@ -1,94 +1,25 @@
 <template>
     <div class="flex flex-col gap-10 overflow-x-hidden pb-12" :class="{ hidden: !maxNumCores }">
-        <!-- Dynamic Host-Shared Resources -->
+        <!-- Resources -->
         <div>
-            <x-label class="mb-4 text-neutral-300">Dynamic Host-Shared Resources (QEMU/KVM)</x-label>
+            <x-label class="mb-4 text-neutral-300">Resources</x-label>
             <div class="flex flex-col gap-4">
                 <ConfigCard
                     icon="solar:cpu-bold"
-                    title="Dynamic CPU Sharing"
-                    :desc="`Expose all ${logicalCpus} host logical threads via KVM scheduler with no core pinning`"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.dynamicCpu"
-                />
-
-                <ConfigCard
-                    icon="mdi:speedometer"
-                    title="CPU Priority (Live)"
-                    desc="Host cgroup CPU weight applied live via systemd user scope (no restart needed)"
+                    title="CPU"
+                    :desc="`Auto lets Windows use all ${logicalCpus} threads, shared with Linux`"
                     type="dropdown"
-                    :options="['low', 'balanced', 'high']"
-                    v-model:value="wbConfig.config.vm.cpuPriority"
-                />
-
-                <ConfigCard
-                    v-if="!wbConfig.config.vm.dynamicCpu"
-                    icon="solar:cpu-bold"
-                    title="Fixed CPU Cores"
-                    desc="Manual CPU core count allocated to the Windows VM"
-                    type="number"
-                    unit="Cores"
-                    :min="2"
-                    :max="logicalCpus"
-                    v-model:value="wbConfig.config.vm.cpuCores"
+                    :options="cpuOptions"
+                    v-model:value="cpuChoice"
                 />
 
                 <ConfigCard
                     icon="game-icons:ram"
-                    title="Dynamic Memory (Balloon + Free-Page Reporting)"
-                    desc="Shares host RAM via memfd + virtio-balloon; expands on demand and returns idle RAM to Linux"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.dynamicMemory"
-                />
-
-                <ConfigCard
-                    v-if="wbConfig.config.vm.dynamicMemory"
-                    icon="mdi:arrow-collapse-down"
-                    title="Minimum RAM Floor"
-                    desc="Never shrink Windows below this amount under host memory pressure"
-                    type="number"
-                    unit="GB"
-                    :min="MIN_VM_RAM_GB"
-                    :max="maxRamGb"
-                    v-model:value="wbConfig.config.vm.ramMinGb"
-                />
-
-                <ConfigCard
-                    v-else
-                    icon="game-icons:ram"
-                    title="Fixed RAM Allocation"
-                    desc="Static gigabytes of RAM allocated to the Windows VM"
-                    type="number"
-                    unit="GB"
-                    :min="MIN_VM_RAM_GB"
-                    :max="maxRamGb"
-                    v-model:value="wbConfig.config.vm.ramGb"
-                />
-
-                <ConfigCard
-                    icon="carbon:vmdk-disk"
-                    title="Dynamic Thin-Provisioned Storage"
-                    desc="Sparse qcow2 with discard/unmap & zero detection — grows only as Windows writes data"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.dynamicStorage"
-                />
-
-                <ConfigCard
-                    v-if="wbConfig.config.vm.dynamicStorage"
-                    icon="mdi:arrow-expand-horizontal"
-                    title="Auto-Grow Disk Ceiling"
-                    desc="Automatically add +64 GB to the virtual disk ceiling when C: reaches 90% full"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.autoGrowDisk"
-                />
-
-                <ConfigCard
-                    icon="mdi:harddisk"
-                    title="Disk Controller Bus"
-                    desc="Keep 'auto' to preserve existing VM boot compatibility (NVMe for fresh installs)"
+                    title="Memory"
+                    desc="Auto picks an amount that leaves enough for Linux"
                     type="dropdown"
-                    :options="['auto', 'nvme', 'virtioblk', 'ahci']"
-                    v-model:value="wbConfig.config.vm.diskBus"
+                    :options="ramOptions"
+                    v-model:value="ramChoice"
                 />
 
                 <ConfigCard
@@ -116,25 +47,8 @@
                     <x-button @click="selectSharedFolder">Browse</x-button>
                 </ConfigCard>
 
-                <ConfigCard
-                    icon="mdi:remote-desktop"
-                    title="VNC Console (127.0.0.1:5900)"
-                    desc="Expose local VNC console for direct viewing, installer, and recovery"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.vncEnabled"
-                />
-
-                <ConfigCard
-                    icon="mdi:shield-key"
-                    title="TPM 2.0 Emulator (swtpm)"
-                    desc="Attach software TPM 2.0 device for Windows 11"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.enableTpm"
-                />
-
                 <div class="flex flex-col">
                     <p class="my-0 text-yellow-500" v-for="(warning, k) of warnings" :key="`w-${k}`">⚠ {{ warning }}</p>
-                    <p class="my-0 text-red-500" v-for="(error, k) of errors" :key="`e-${k}`">❗ {{ error }}</p>
                 </div>
             </div>
         </div>
@@ -175,6 +89,9 @@
                             <p class="m-0 mt-1 text-xs" :class="gpuOverview.runtime.nvidiaDriverReady ? 'text-emerald-400' : 'text-amber-300'">
                                 NVIDIA 617.42 Guest Driver: {{ gpuOverview.runtime.nvidiaDriverReady ? `Ready (${gpuOverview.runtime.nvidiaDriverVersion || '617.42'})` : "Not unpacked yet" }}
                             </p>
+                            <p v-if="gpuOverview.runtime.installed && !gpuOverview.runtime.clipboardReady" class="m-0 mt-1 text-xs text-amber-300">
+                                This runtime was installed without the files for copy and paste in the Desktop view. Reinstall it to turn that on.
+                            </p>
                             <p v-if="runtimeStatusMsg" class="m-0 mt-1 text-xs text-sky-300">{{ runtimeStatusMsg }}</p>
                         </div>
                         <x-button :disabled="installingRuntime" @click="installGpuRuntime()">
@@ -185,11 +102,11 @@
                     </div>
 
                     <!-- Target GPU -->
-                    <div class="flex flex-row items-center justify-between gap-4">
+                    <div v-if="nvidiaGpus.length > 1" class="flex flex-row items-center justify-between gap-4">
                         <div>
                             <h2 class="text-base font-semibold m-0">Host GPU</h2>
                             <p class="text-xs text-neutral-400 m-0">
-                                Phys Bits: {{ gpuOverview.physAddressBits }} · Auto Window: {{ gpuOverview.resolvedHostWindowMib }} MiB · VRAM Reserve: {{ gpuOverview.resolvedVramReserveMib }} MiB
+                                The GPU Windows shares with Linux
                             </p>
                         </div>
                         <x-select
@@ -198,10 +115,10 @@
                         >
                             <x-menu>
                                 <x-menuitem value="auto" :toggled="!wbConfig.config.gpu.hostGpuUuid">
-                                    <x-label>Auto (Prefer Discrete GPU)</x-label>
+                                    <x-label>Auto</x-label>
                                 </x-menuitem>
                                 <x-menuitem
-                                    v-for="g of gpuOverview.gpus"
+                                    v-for="g of nvidiaGpus"
                                     :key="g.vulkanUuid || `${g.vendorIdHex}:${g.deviceIdHex}`"
                                     :value="g.vulkanUuid || 'auto'"
                                     :toggled="!!g.vulkanUuid && wbConfig.config.gpu.hostGpuUuid === g.vulkanUuid"
@@ -213,48 +130,7 @@
                             </x-menu>
                         </x-select>
                     </div>
-
-                    <div class="flex flex-row gap-3 items-center">
-                        <x-button @click="rebuildDriversIso()" :disabled="!gpuOverview.runtime.installed || rebuildingIso">
-                            <x-label>{{ rebuildingIso ? "Building..." : "Rebuild Driver ISO" }}</x-label>
-                        </x-button>
-                        <span class="text-xs text-neutral-400">
-                            {{ gpuOverview.driversIsoReady ? "winboat-drivers.iso ready" : "ISO not built yet" }}
-                        </span>
-                        <span v-if="isoStatusMsg" class="text-xs text-emerald-300">{{ isoStatusMsg }}</span>
-                    </div>
                 </x-card>
-
-                <template v-if="wbConfig.config.gpu.mode === 'shared'">
-                    <ConfigCard
-                        icon="mdi:disc"
-                        title="Attach WinBoat Driver CD"
-                        desc="Mount winboat-drivers.iso (official NVIDIA 617.42 + signed GuesthouseDisplay) into Windows as D:\"
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.attachDriversIso"
-                    />
-                    <ConfigCard
-                        icon="mdi:check-decagram"
-                        title="Guest Driver Installed"
-                        desc="Mark ON after running D:\install-drivers.bat inside Windows and rebooting once. Desktop and VNC both work at all times."
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.driverInstalled"
-                    />
-                    <ConfigCard
-                        icon="mdi:monitor-shimmer"
-                        title="Zero-Copy Display Driver Installed"
-                        desc="Mark ON after GuesthouseDisplay (144 Hz zero-copy Wayland desktop) is installed via D:\install-drivers.bat."
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.displayDriverInstalled"
-                    />
-                    <ConfigCard
-                        icon="mdi:chip"
-                        title="NVIDIA PCI Render Identity (10DE:2BFE)"
-                        desc="Enable ONLY after D:\install-drivers.bat stages the signed render identity package. Stops browsers & games from falling back to CPU rendering."
-                        type="switch"
-                        v-model:value="wbConfig.config.gpu.vendorIdentityStaged"
-                    />
-                </template>
             </div>
         </div>
 
@@ -291,14 +167,14 @@
             </x-card>
         </div>
 
-        <!-- Desktop Display & FreeRDP -->
+        <!-- RDP Window -->
         <div>
-            <x-label class="mb-4 text-neutral-300">Desktop Display &amp; FreeRDP</x-label>
+            <x-label class="mb-4 text-neutral-300">RDP Window</x-label>
             <div class="flex flex-col gap-4">
                 <ConfigCard
                     icon="uil:scaling-right"
                     title="Display Scaling"
-                    desc="Controls Windows Desktop RDP display scaling"
+                    desc="Size of text and apps in the RDP window"
                     type="dropdown"
                     unit="%"
                     :options="[100, 140, 180]"
@@ -312,68 +188,6 @@
                     :options="Object.values(MultiMonitorMode)"
                     v-model:value="wbConfig.config.rdp.multiMonitor"
                 />
-                <ConfigCard
-                    icon="game-icons:swipe-card"
-                    title="Smartcard Passthrough"
-                    desc="Pass smartcard readers into RDP sessions"
-                    type="switch"
-                    v-model:value="wbConfig.config.rdp.smartcardEnabled"
-                />
-                <ConfigCard
-                    icon="fluent:remote-16-filled"
-                    title="RDP Monitoring"
-                    desc="Show active RDP banner when connected"
-                    type="switch"
-                    v-model:value="wbConfig.config.rdp.rdpMonitoringEnabled"
-                />
-                <ConfigCard
-                    icon="mdi:animation-outline"
-                    title="Disable Animations"
-                    desc="Disable UI animations"
-                    type="switch"
-                    v-model:value="wbConfig.config.disableAnimations"
-                />
-                <ConfigCard
-                    icon="mdi:administrator"
-                    title="Advanced Settings"
-                    desc="Show custom FreeRDP argument overrides"
-                    type="switch"
-                    v-model:value="wbConfig.config.advancedFeatures"
-                />
-                <x-card
-                    v-if="wbConfig.config.advancedFeatures"
-                    class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-3"
-                >
-                    <div class="flex flex-row items-center justify-between">
-                        <h2 class="text-base font-semibold m-0">FreeRDP Arguments</h2>
-                        <div class="flex flex-row gap-2">
-                            <x-button @click="wbConfig.config.rdp.rdpArgs.push({ newArg: '', isReplacement: false })">Add Argument</x-button>
-                            <x-button @click="wbConfig.config.rdp.rdpArgs.push({ original: '', newArg: '', isReplacement: true })">Replace Argument</x-button>
-                        </div>
-                    </div>
-                    <div
-                        v-for="(arg, idx) in wbConfig.config.rdp.rdpArgs"
-                        :key="idx"
-                        class="flex flex-row items-center gap-2"
-                    >
-                        <x-input
-                            v-if="arg.isReplacement"
-                            type="text"
-                            class="!max-w-full flex-1"
-                            placeholder="Original arg (e.g. /compression)"
-                            :value="arg.original"
-                            @input="(e: any) => (arg.original = e.target.value)"
-                        />
-                        <x-input
-                            type="text"
-                            class="!max-w-full flex-1"
-                            placeholder="New arg (e.g. /gfx:AVC444:on)"
-                            :value="arg.newArg"
-                            @input="(e: any) => (arg.newArg = e.target.value)"
-                        />
-                        <x-button @click="wbConfig.config.rdp.rdpArgs.splice(idx, 1)">Remove</x-button>
-                    </div>
-                </x-card>
             </div>
         </div>
 
@@ -396,7 +210,7 @@
         <!-- Sticky Save & Status Bar -->
         <div class="sticky bottom-0 z-10 bg-neutral-900/90 backdrop-blur border border-white/10 py-3 px-4 rounded-xl flex flex-row items-center justify-between gap-4">
             <div class="flex flex-row items-center gap-3">
-                <x-button :disabled="errors.length > 0 || isSaving" @click="saveAll()" class="w-32">
+                <x-button :disabled="isSaving" @click="saveAll()" class="w-32">
                     <span v-if="!isSaving">Save Config</span>
                     <x-throbber v-else class="w-8"></x-throbber>
                 </x-button>
@@ -404,7 +218,6 @@
                 <span v-else-if="saveNotice" class="text-sm text-emerald-400">{{ saveNotice }}</span>
                 <span v-else class="text-xs text-neutral-400">Changes auto-save automatically.</span>
             </div>
-            <span v-if="errors.length > 0" class="text-xs text-red-400">{{ errors[0] }}</span>
         </div>
     </div>
 </template>
@@ -418,7 +231,7 @@ import { Winboat } from "../lib/winboat";
 import { WinboatConfig } from "../lib/config";
 import { api } from "../lib/api";
 import { MultiMonitorMode, type GpuOverview, type HostUsbDevice } from "../../types";
-import { MIN_VM_RAM_GB, RECOMMENDED_VM_RAM_GB } from "../lib/constants";
+import { HOST_RESERVED_RAM_GB, MIN_VM_RAM_GB } from "../lib/constants";
 
 const wbConfig = WinboatConfig.getInstance();
 const winboat = Winboat.getInstance();
@@ -432,8 +245,6 @@ const saveError = ref("");
 const gpuOverview = ref<GpuOverview | null>(null);
 const installingRuntime = ref(false);
 const runtimeStatusMsg = ref("");
-const rebuildingIso = ref(false);
-const isoStatusMsg = ref("");
 const hostUsb = ref<HostUsbDevice[]>([]);
 const selectedUsbKey = ref("");
 const resetQuestionCounter = ref(0);
@@ -442,14 +253,6 @@ let unlistenRuntime: (() => void) | null = null;
 let readyForAutosave = false;
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedSave = false;
-
-const hasBothIgpuAndDgpu = computed(() => {
-    const gpus = gpuOverview.value?.gpus ?? [];
-    return (
-        gpus.some(g => g.deviceType === "integrated") &&
-        gpus.some(g => g.deviceType === "discrete")
-    );
-});
 
 const availableUsbDevices = computed(() =>
     hostUsb.value.filter(
@@ -460,28 +263,44 @@ const availableUsbDevices = computed(() =>
     ),
 );
 
-const errors = computed(() => {
-    const list: string[] = [];
-    if (
-        !wbConfig.config.vm.dynamicCpu &&
-        (wbConfig.config.vm.cpuCores < 2 || wbConfig.config.vm.cpuCores > logicalCpus.value)
-    ) {
-        list.push(`CPU cores must be between 2 and ${logicalCpus.value}`);
-    }
-    if (
-        !wbConfig.config.vm.dynamicMemory &&
-        (wbConfig.config.vm.ramGb < MIN_VM_RAM_GB || wbConfig.config.vm.ramGb > maxRamGb.value)
-    ) {
-        list.push(`RAM must be between ${MIN_VM_RAM_GB} and ${Math.floor(maxRamGb.value)} GB`);
-    }
-    return list;
+const nvidiaGpus = computed(() => gpuOverview.value?.gpus.filter(g => g.vendor === "nvidia") ?? []);
+
+const AUTO = "Auto";
+
+/** Every second number up to `max`, and what is set now */
+function amounts(min: number, max: number, current: number | null): number[] {
+    const list = new Set<number>(current === null ? [] : [current]);
+    for (let n = min; n <= max; n += 2) list.add(n);
+    return [...list].sort((a, b) => a - b);
+}
+
+const cpuOptions = computed(() => {
+    const { dynamicCpu, cpuCores } = wbConfig.config.vm;
+    return [AUTO, ...amounts(2, logicalCpus.value, dynamicCpu ? null : cpuCores).map(n => `${n} threads`)];
+});
+const cpuChoice = computed({
+    get: () => (wbConfig.config.vm.dynamicCpu ? AUTO : `${wbConfig.config.vm.cpuCores} threads`),
+    set: choice => {
+        wbConfig.config.vm.dynamicCpu = choice === AUTO;
+        if (choice !== AUTO) wbConfig.config.vm.cpuCores = Number.parseInt(choice);
+    },
+});
+
+const ramOptions = computed(() => {
+    const { dynamicMemory, ramGb } = wbConfig.config.vm;
+    const max = maxRamGb.value - HOST_RESERVED_RAM_GB;
+    return [AUTO, ...amounts(MIN_VM_RAM_GB, max, dynamicMemory ? null : ramGb).map(n => `${n} GB`)];
+});
+const ramChoice = computed({
+    get: () => (wbConfig.config.vm.dynamicMemory ? AUTO : `${wbConfig.config.vm.ramGb} GB`),
+    set: choice => {
+        wbConfig.config.vm.dynamicMemory = choice === AUTO;
+        if (choice !== AUTO) wbConfig.config.vm.ramGb = Number.parseInt(choice);
+    },
 });
 
 const warnings = computed(() => {
     const list: string[] = [];
-    if (!wbConfig.config.vm.dynamicMemory && wbConfig.config.vm.ramGb < RECOMMENDED_VM_RAM_GB) {
-        list.push(`Allocating less than ${RECOMMENDED_VM_RAM_GB} GB RAM may limit Windows performance`);
-    }
     if (wbConfig.config.vm.sharedFolderEnabled && !smbdInstalled.value) {
         list.push("Samba (smbd) is not installed; disable Shared Folder or install samba.");
     }
@@ -515,7 +334,7 @@ onUnmounted(() => {
 watch(
     () => wbConfig.config,
     () => {
-        if (!readyForAutosave || errors.value.length > 0) return;
+        if (!readyForAutosave) return;
         if (autosaveTimer) clearTimeout(autosaveTimer);
         autosaveTimer = setTimeout(() => {
             autosaveTimer = null;
@@ -537,7 +356,7 @@ async function saveAll() {
         await wbConfig.save();
         saveNotice.value =
             winboat.vmStatus.value === "Running"
-                ? "Saved ✓ — CPU priority applied live; restart VM for hardware/GPU changes."
+                ? "Saved ✓ Restart the VM to apply."
                 : "Saved ✓";
     } catch (e) {
         saveError.value = String(e);
@@ -570,20 +389,6 @@ async function installGpuRuntime() {
         runtimeStatusMsg.value = `Error: ${String(e)}`;
     } finally {
         installingRuntime.value = false;
-    }
-}
-
-async function rebuildDriversIso() {
-    rebuildingIso.value = true;
-    isoStatusMsg.value = "";
-    try {
-        await api.buildGuestDriversIso();
-        await refreshGpuOverview();
-        isoStatusMsg.value = "Driver ISO rebuilt.";
-    } catch (e) {
-        isoStatusMsg.value = `Error: ${String(e)}`;
-    } finally {
-        rebuildingIso.value = false;
     }
 }
 

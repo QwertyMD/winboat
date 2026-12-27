@@ -7,10 +7,13 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::config::{save_config, AppConfig, DiskBus, DisplayAdapter};
-use crate::constants::{guest_token_path, oem_dir, oem_iso_path, winboat_dir};
+use crate::constants::{
+    guest_token_path, oem_dir, oem_iso_path, winboat_dir, DEFAULT_DYNAMIC_DISK_GB,
+};
 use crate::guest::guest_health_sync;
 use crate::qemu::iso::build_iso_from_dir;
 use crate::qemu::QemuManager;
+use crate::resources::storage::{bytes_to_gb_ceil, read_disk_image_info};
 use crate::specs::find_ovmf_paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,26 +21,13 @@ use crate::specs::find_ovmf_paths;
 pub struct InstallConfiguration {
     pub windows_version: String,
     pub windows_language: String,
-    #[serde(default = "default_true")]
-    pub dynamic_cpu: bool,
-    pub cpu_cores: u32,
-    #[serde(default = "default_true")]
-    pub dynamic_memory: bool,
-    pub ram_gb: u32,
-    #[serde(default = "default_true")]
-    pub dynamic_storage: bool,
     pub install_folder: String,
-    pub disk_space_gb: u32,
     pub username: String,
     pub password: String,
     pub windows_iso_path: Option<String>,
     pub virtio_iso_path: Option<String>,
     pub existing_disk_path: Option<String>,
     pub shared_folder_path: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,7 +288,13 @@ pub async fn run_installation(
         );
     }
 
-    let token = uuid::Uuid::new_v4().to_string();
+    // The guest server in an imported disk only knows the token it was installed with
+    let token = is_existing_disk
+        .then(|| fs::read_to_string(guest_token_path()).ok())
+        .flatten()
+        .map(|kept| kept.trim().to_string())
+        .filter(|kept| !kept.is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     fs::write(guest_token_path(), &token).map_err(|e| format!("Failed writing guest_token: {e}"))?;
     fs::write(oem_dst.join("guest_token"), &token)
         .map_err(|e| format!("Failed writing OEM guest_token: {e}"))?;
@@ -307,32 +303,22 @@ pub async fn run_installation(
 
     if let Some(ref existing) = install_cfg.existing_disk_path {
         if !existing.trim().is_empty() {
-            let ext = Path::new(existing)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("qcow2")
-                .to_ascii_lowercase();
-            let fmt = if ext == "img" || ext == "raw" {
-                "raw"
-            } else {
-                "qcow2"
-            };
+            let image = read_disk_image_info(existing)
+                .map_err(|e| format!("Cannot import {existing}: {e}"))?;
 
             let mut cfg = config_lock.write().await;
             cfg.vm.installed = true;
             cfg.vm.install_completed = true;
             cfg.vm.install_folder = install_cfg.install_folder.clone();
             cfg.vm.disk_path = existing.clone();
-            cfg.vm.disk_format = fmt.to_string();
+            cfg.vm.disk_format = image.format;
             cfg.vm.disk_bus = DiskBus::Auto;
             cfg.vm.windows_version = install_cfg.windows_version;
             cfg.vm.windows_language = install_cfg.windows_language;
-            cfg.vm.dynamic_cpu = install_cfg.dynamic_cpu;
-            cfg.vm.cpu_cores = install_cfg.cpu_cores;
-            cfg.vm.dynamic_memory = install_cfg.dynamic_memory;
-            cfg.vm.ram_gb = install_cfg.ram_gb;
-            cfg.vm.dynamic_storage = install_cfg.dynamic_storage;
-            cfg.vm.disk_space_gb = install_cfg.disk_space_gb;
+            cfg.vm.dynamic_cpu = true;
+            cfg.vm.dynamic_memory = true;
+            cfg.vm.disk_space_gb = bytes_to_gb_ceil(image.virtual_bytes);
+            cfg.gpu.forget_guest_drivers();
             cfg.vm.username = install_cfg.username;
             cfg.vm.password = install_cfg.password;
             cfg.vm.shared_folder_enabled = install_cfg.shared_folder_path.is_some();
@@ -362,7 +348,7 @@ pub async fn run_installation(
                 "-f",
                 "qcow2",
                 &disk_path.to_string_lossy(),
-                &format!("{}G", install_cfg.disk_space_gb),
+                &format!("{DEFAULT_DYNAMIC_DISK_GB}G"),
             ])
             .output()
             .map_err(|e| format!("Failed running qemu-img: {e}"))?;
@@ -398,12 +384,10 @@ pub async fn run_installation(
         cfg.vm.disk_bus = DiskBus::Nvme;
         cfg.vm.windows_version = install_cfg.windows_version;
         cfg.vm.windows_language = install_cfg.windows_language;
-        cfg.vm.dynamic_cpu = install_cfg.dynamic_cpu;
-        cfg.vm.cpu_cores = install_cfg.cpu_cores;
-        cfg.vm.dynamic_memory = install_cfg.dynamic_memory;
-        cfg.vm.ram_gb = install_cfg.ram_gb;
-        cfg.vm.dynamic_storage = install_cfg.dynamic_storage;
-        cfg.vm.disk_space_gb = install_cfg.disk_space_gb;
+        cfg.vm.dynamic_cpu = true;
+        cfg.vm.dynamic_memory = true;
+        cfg.vm.disk_space_gb = DEFAULT_DYNAMIC_DISK_GB;
+        cfg.gpu.forget_guest_drivers();
         cfg.vm.username = install_cfg.username;
         cfg.vm.password = install_cfg.password;
         cfg.vm.shared_folder_enabled = install_cfg.shared_folder_path.is_some();

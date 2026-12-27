@@ -3,24 +3,20 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::RwLock;
 
-use crate::config::{save_config, AppConfig, CpuPriority, GpuMode};
+use crate::config::{merge_ui_config, save_config, AppConfig, GpuMode};
 use crate::constants::{
-    drivers_iso_path, gpupv_run_dir, qemu_log_path, winboat_log_path, HOST_VNC_PORT,
+    gpupv_run_dir, qemu_log_path, winboat_log_path, HOST_VNC_PORT,
 };
 use crate::gpu::runtime::{
-    build_guest_drivers_iso, detect_shared_gpu_runtime, install_shared_gpu_runtime,
-    SharedGpuRuntime,
+    detect_shared_gpu_runtime, install_shared_gpu_runtime, SharedGpuRuntime,
 };
-use crate::gpu::vulkan::enumerate_host_gpus;
 use crate::gpu::{get_gpu_overview, GpuOverview};
 use crate::guest::{guest_trim_storage_sync, Metrics};
 use crate::qemu::install::{run_installation, InstallConfiguration, InstallProgressEvent};
-use crate::qemu::{QemuManager, VmStatus};
+use crate::qemu::{DiskExpansion, QemuManager, VmStatus};
 use crate::rdp::{open_guesthouse_screen, open_vnc_console, open_windows_desktop};
-use crate::resources::cpu::apply_live_cpu_priority;
 use crate::specs::{
-    get_disk_space_gb, get_host_specs, get_memory_info, is_path_writable, DiskSpaceInfo,
-    HostSpecs, MemoryInfo,
+    get_disk_space_gb, get_host_specs, DiskSpaceInfo, HostSpecs,
 };
 use crate::usb::{list_host_usb_devices, qmp_attach_usb, qmp_detach_usb, HostUsbDevice};
 
@@ -35,7 +31,6 @@ pub struct AppState {
 pub struct VmStateSnapshot {
     pub status: Option<VmStatus>,
     pub is_online: bool,
-    pub rdp_connected: bool,
     pub metrics: Metrics,
     pub host_ram_rss_mb: u64,
     pub ram_actual_mb: u64,
@@ -45,6 +40,9 @@ pub struct VmStateSnapshot {
     pub disk_virtual_ceiling_mb: u64,
     pub active_cpu_threads: u32,
     pub shared_gpu_active: bool,
+    pub gpu_drivers_installed: bool,
+    /// The drivers are in, but this start of the VM came before them
+    pub gpu_restart_needed: bool,
 }
 
 #[tauri::command]
@@ -62,24 +60,10 @@ pub async fn get_host_specs_cmd() -> Result<HostSpecs, String> {
 }
 
 #[tauri::command]
-pub async fn get_memory_info_cmd() -> Result<MemoryInfo, String> {
-    tokio::task::spawn_blocking(get_memory_info)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 pub async fn get_disk_space_cmd(path: String) -> Result<DiskSpaceInfo, String> {
     tokio::task::spawn_blocking(move || get_disk_space_gb(&path))
         .await
         .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn check_path_writable_cmd(path: String) -> Result<bool, String> {
-    tokio::task::spawn_blocking(move || is_path_writable(&path))
-        .await
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -106,12 +90,10 @@ pub async fn save_config_cmd(
     state: State<'_, AppState>,
     new_config: AppConfig,
 ) -> Result<(), String> {
-    let priority = new_config.vm.cpu_priority;
-    save_config(&new_config)?;
     let mut guard = state.config.write().await;
-    *guard = new_config;
-    drop(guard);
-    let _ = tokio::task::spawn_blocking(move || apply_live_cpu_priority(priority)).await;
+    let merged = merge_ui_config(new_config, &guard);
+    save_config(&merged)?;
+    *guard = merged;
     Ok(())
 }
 
@@ -227,41 +209,18 @@ pub async fn get_gpu_overview_cmd(state: State<'_, AppState>) -> Result<GpuOverv
 }
 
 #[tauri::command]
-pub async fn install_shared_gpu_runtime_cmd(app: AppHandle) -> Result<SharedGpuRuntime, String> {
-    tokio::task::spawn_blocking(move || install_shared_gpu_runtime(Some(&app)))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn build_guest_drivers_iso_cmd() -> Result<String, String> {
-    tokio::task::spawn_blocking(|| {
-        let runtime = detect_shared_gpu_runtime();
-        if !runtime.installed {
-            return Err("Install the Shared GPU runtime first.".to_string());
-        }
-        let gpus = enumerate_host_gpus();
-        let primary = crate::gpu::vulkan::select_primary_gpu(&gpus, None);
-        let path = build_guest_drivers_iso(&runtime, primary, &drivers_iso_path())?;
-        Ok(path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn set_cpu_priority_cmd(
+pub async fn install_shared_gpu_runtime_cmd(
+    app: AppHandle,
     state: State<'_, AppState>,
-    priority: CpuPriority,
-) -> Result<(), String> {
-    {
-        let mut cfg = state.config.write().await;
-        cfg.vm.cpu_priority = priority;
-        save_config(&cfg)?;
-    }
-    tokio::task::spawn_blocking(move || apply_live_cpu_priority(priority))
+) -> Result<SharedGpuRuntime, String> {
+    let runtime = tokio::task::spawn_blocking(move || install_shared_gpu_runtime(Some(&app)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // The new runtime can come with newer drivers for Windows
+    let mut cfg = state.config.write().await;
+    cfg.gpu.attach_drivers_iso = true;
+    save_config(&cfg)?;
+    Ok(runtime)
 }
 
 #[tauri::command]
@@ -275,12 +234,13 @@ pub async fn reclaim_disk_space_cmd() -> Result<String, String> {
 pub async fn expand_disk_ceiling_cmd(
     state: State<'_, AppState>,
     add_gb: u32,
-) -> Result<u32, String> {
-    let mut cfg = state.config.read().await.clone();
-    let new_gb = state.qemu.expand_disk(&mut cfg, add_gb.max(16)).await?;
+) -> Result<DiskExpansion, String> {
+    let vm = state.config.read().await.vm.clone();
+    let expansion = state.qemu.expand_disk(&vm, add_gb.max(16)).await?;
     let mut guard = state.config.write().await;
-    guard.vm.disk_space_gb = new_gb;
-    Ok(new_gb)
+    guard.vm.disk_space_gb = expansion.new_gb;
+    save_config(&guard)?;
+    Ok(expansion)
 }
 
 #[tauri::command]

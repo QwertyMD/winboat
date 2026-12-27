@@ -1,6 +1,6 @@
 <template>
     <x-card
-        class="flex flex-row justify-between items-center p-2 py-3 my-0 w-full bg-neutral-800/55 border border-white/10"
+        class="flex flex-row gap-4 justify-between items-center p-2 py-3 my-0 w-full bg-neutral-800/55 border border-white/10"
     >
         <div>
             <div class="flex flex-row gap-2 items-center mb-2">
@@ -11,42 +11,11 @@
                 <slot name="desc">{{ props.desc }}</slot>
             </p>
         </div>
-        <div class="flex flex-row gap-2 justify-center items-center">
+        <div class="flex flex-row shrink-0 gap-2 justify-center items-center">
             <slot v-if="props.type === 'custom'"/>
-            <template v-else-if="props.type === 'number'">
-                <x-button
-                    v-if="props.step"
-                    type="button"
-                    class="size-8 !p-0"
-                    @click="() => applyStep(-props.step!)"
-                >
-                    <Icon icon="mdi:minus" class="size-4"></Icon>
-                    <x-label class="sr-only">Subtract</x-label>
-                </x-button>
-                <x-input
-                    class="max-w-16 text-right text-[1.1rem]"
-                    :min="props.min"
-                    :max="props.max"
-                    :value="value"
-                    v-on:keydown="(e: any) => ensureNumericInput(e)"
-                    @input="onNumericInput"
-                    @change="onNumericChange"
-                    required
-                />
-                <x-button
-                    v-if="props.step"
-                    type="button"
-                    class="size-8 !p-0"
-                    @click="() => applyStep(props.step!)"
-                >
-                    <Icon icon="mdi:plus" class="size-4"></Icon>
-                    <x-label class="sr-only">Add</x-label>
-                </x-button>
-                <p class="text-neutral-100">{{ props.unit }}</p>
-            </template>
             <template v-else-if="props.type === 'dropdown'">
                 <x-select
-                    class="w-20"
+                    class="w-32"
                     @change="onDropdownChange"
                 >
                     <x-menu>
@@ -90,31 +59,14 @@ type PropsType = {
 
     /**
      * Specifies the nature of the input value.
-     * - `number`: Shows a numeric input with optional Add/Subtract buttons in case `step` is specified.
      * - `dropdown`: Shows a dropdown menu with values defined by the `options` prop.
      * - `switch`: Shows a toggle switch.
      * - `custom`: Shows the default slot content.
      */
-    type: "number" | "dropdown" | "switch" | "custom";
+    type: "dropdown" | "switch" | "custom";
     
     /**
-     * The minimum accepted value in case the `number` type is specified.
-     */
-    min?: number;
-
-    /**
-     * The maximum accepted value in case the `number` type is specified.
-     */
-    max?: number;
-
-    /**
-     * Specifies how much the Add/Subtract buttons change the input value.
-     * Can be omitted, in which case the buttons won't be shown.
-     */
-    step?: number;
-
-    /**
-     * Can be used to append some text after dropdown selections or a number input.
+     * Can be used to append some text after dropdown selections.
      */
     unit?: string;
 
@@ -127,44 +79,6 @@ type PropsType = {
 const props = defineProps<PropsType>();
 const emit = defineEmits<{ toggle: [] }>();
 const value = defineModel("value");
-
-function ensureNumericInput(e: any) {
-    if (e.metaKey || e.ctrlKey || e.which <= 0 || e.which === 8 || e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        return;
-    }
-
-    if (!/\d/.test(e.key)) {
-        e.preventDefault();
-    }
-}
-
-function applyStep(step: number) {
-    let tmp = Number.parseInt(value.value as string);
-
-    if (Number.isNaN(tmp)) return;
-
-    tmp += step;
-
-    if(!props.min && !props.max) {
-        value.value = tmp;
-        return;
-    }
-
-    value.value = Math.min(Math.max(props.min ?? Number.MIN_SAFE_INTEGER, tmp), props.max ?? Number.MAX_SAFE_INTEGER);
-}
-
-function onNumericInput(e: any) {
-    const raw = String(e?.target?.value ?? "").trim();
-    if (/^\d+$/.test(raw)) {
-        value.value = Number(raw);
-    }
-}
-
-function onNumericChange(e: any) {
-    const raw = String(e?.target?.value ?? "").trim();
-    const parsed = /^\d+$/.test(raw) ? Number(raw) : (props.min ?? 0);
-    value.value = Math.min(Math.max(props.min ?? Number.MIN_SAFE_INTEGER, parsed), props.max ?? Number.MAX_SAFE_INTEGER);
-}
 
 function onDropdownChange(e: any) {
     const newVal = e?.detail?.newValue;

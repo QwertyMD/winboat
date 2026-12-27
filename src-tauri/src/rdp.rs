@@ -89,46 +89,13 @@ pub fn build_desktop_freerdp_args_for_client(config: &AppConfig, bin: &str) -> V
         "-multitransport",
     ];
 
-    let replacements: Vec<_> = config
-        .rdp
-        .rdp_args
-        .iter()
-        .filter(|a| a.is_replacement)
-        .collect();
-    let additions: Vec<String> = config
-        .rdp
-        .rdp_args
-        .iter()
-        .filter(|a| !a.is_replacement && !a.new_arg.trim().is_empty())
-        .map(|a| a.new_arg.clone())
-        .collect();
-
-    let mut combined: Vec<String> = stock
-        .iter()
-        .map(|orig| {
-            if let Some(rep) = replacements
-                .iter()
-                .find(|r| r.original.as_deref().map(str::trim) == Some(*orig))
-            {
-                rep.new_arg.clone()
-            } else {
-                (*orig).to_string()
-            }
-        })
-        .collect();
-    for arg in additions {
-        if !combined.contains(&arg) {
-            combined.push(arg);
-        }
-    }
-
     let mut args = vec![
         format!("/u:{}", config.vm.username),
         format!("/p:{}", config.vm.password),
         "/v:127.0.0.1".to_string(),
         format!("/port:{HOST_RDP_PORT}"),
     ];
-    args.extend(combined);
+    args.extend(stock.iter().map(|arg| arg.to_string()));
     args.push("+f".to_string());
     args.push("/dynamic-resolution".to_string());
 
@@ -137,9 +104,6 @@ pub fn build_desktop_freerdp_args_for_client(config: &AppConfig, bin: &str) -> V
         MultiMonitorMode::MultiMon => args.push("/multimon".to_string()),
         MultiMonitorMode::None => {}
     }
-    if config.rdp.smartcard_enabled {
-        args.push("/smartcard".to_string());
-    }
     args.push(format!("/scale:{}", config.rdp.scale));
     if bin.ends_with("sdl-freerdp3")
         && !args.iter().any(|a| a.contains("sdl-connection-dialog"))
@@ -147,7 +111,7 @@ pub fn build_desktop_freerdp_args_for_client(config: &AppConfig, bin: &str) -> V
         args.push("-sdl-connection-dialog".to_string());
     }
 
-    args.into_iter().filter(|s| !s.trim().is_empty()).collect()
+    args
 }
 
 pub fn open_vnc_console() -> Result<(), String> {
@@ -417,11 +381,6 @@ mod tests {
         cfg.vm.username = "alice".to_string();
         cfg.vm.password = "secret".to_string();
         cfg.rdp.multi_monitor = MultiMonitorMode::MultiMon;
-        cfg.rdp.rdp_args.push(crate::config::RdpArg {
-            original: None,
-            new_arg: "/audio-mode:1".to_string(),
-            is_replacement: false,
-        });
 
         let args = build_desktop_freerdp_args(&cfg);
         assert!(args.contains(&"/gfx:RFX".to_string()));

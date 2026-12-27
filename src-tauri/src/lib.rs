@@ -3,6 +3,7 @@ pub mod config;
 pub mod constants;
 pub mod gpu;
 pub mod guest;
+pub mod guest_tools;
 pub mod qemu;
 pub mod rdp;
 pub mod resources;
@@ -10,21 +11,187 @@ pub mod specs;
 pub mod usb;
 
 use std::sync::Arc;
-use std::time::Duration;
-use tauri::{Emitter, Manager};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::RwLock;
+use tokio::task::JoinHandle;
 
 use crate::commands::{AppState, VmStateSnapshot};
-use crate::config::{load_config, save_config, InstanceLock};
-use crate::constants::qmp_sock_path;
-use crate::guest::{guest_health_sync, guest_metrics_sync, guest_rdp_status_sync};
+use crate::config::{
+    load_config, log_line, save_config, GpuConfig, GpuMode, InstanceLock, VmConfig,
+};
+use crate::constants::{qmp_sock_path, winboat_log_path};
+use crate::guest::{
+    guest_extend_storage_sync, guest_gpu_drivers_sync, guest_health_sync, guest_metrics_sync,
+    DiskMetrics, GuestGpuDrivers,
+};
+use crate::guest_tools::{keep_guest_current, Upkeep};
+use crate::qemu::install::resolve_guest_server_dist_dir;
 use crate::qemu::qmp::QmpClient;
 use crate::qemu::{QemuManager, VmStatus};
 use crate::resources::memory::{
     read_host_memory_mib, read_process_rss_mb, DynamicMemoryController,
 };
-use crate::resources::storage::inspect_disk_actual_mb;
+use crate::resources::storage::{
+    inspect_disk_actual_mb, plan_auto_grow, read_disk_image_info, AutoGrow,
+};
 use crate::usb::{list_host_usb_devices, qmp_attach_usb};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// Extending C: takes Windows a while to show in its metrics, and a failed attempt is not worth
+/// repeating at each poll.
+const AUTO_GROW_INTERVAL: Duration = Duration::from_secs(600);
+const AUTO_GROW_STEP_GB: u32 = 64;
+const UPKEEP_ATTEMPTS: u32 = 3;
+const UPKEEP_RETRY_DELAY: Duration = Duration::from_secs(60);
+/// How soon a finished driver setup in Windows shows in the app
+const DRIVER_CHECK_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Grows the disk or C: if C: is filling up. Whether it tried.
+async fn auto_grow_disk(state: &AppState, vm: &VmConfig, disk: &DiskMetrics) -> bool {
+    // Spares a qemu-img run at each poll while there is plenty of room
+    if plan_auto_grow(disk.total, disk.percentage, 0) == AutoGrow::Nothing {
+        return false;
+    }
+    let path = vm.disk_path.clone();
+    let info = tokio::task::spawn_blocking(move || read_disk_image_info(&path)).await;
+    let plan = match info {
+        Ok(Ok(info)) => plan_auto_grow(
+            disk.total,
+            disk.percentage,
+            info.virtual_bytes / (1024 * 1024),
+        ),
+        Ok(Err(err)) => {
+            log_line(&winboat_log_path(), "WARN", &format!("Auto-grow: {err}"));
+            return true;
+        }
+        Err(_) => return true,
+    };
+    let warning = if plan == AutoGrow::GrowDisk {
+        match state.qemu.expand_disk(vm, AUTO_GROW_STEP_GB).await {
+            Ok(expansion) => {
+                let mut guard = state.config.write().await;
+                guard.vm.disk_space_gb = expansion.new_gb;
+                let _ = save_config(&guard);
+                log_line(
+                    &winboat_log_path(),
+                    "INFO",
+                    &format!("Auto-grow: the disk is now {} GB.", expansion.new_gb),
+                );
+                expansion.warning
+            }
+            Err(err) => Some(err),
+        }
+    } else {
+        match tokio::task::spawn_blocking(guest_extend_storage_sync).await {
+            Ok(extended) => extended.err(),
+            Err(err) => Some(err.to_string()),
+        }
+    };
+    if let Some(warning) = warning {
+        log_line(&winboat_log_path(), "WARN", &format!("Auto-grow: {warning}"));
+    }
+    true
+}
+
+/// Brings the programs in Windows up to date in the background, a few attempts for each VM start.
+#[derive(Default)]
+struct GuestUpkeep {
+    attempts: u32,
+    finished: bool,
+    not_before: Option<Instant>,
+    running: Option<JoinHandle<Result<Upkeep, String>>>,
+}
+
+impl GuestUpkeep {
+    async fn poll(&mut self, app: &AppHandle, shared_gpu: bool) {
+        if let Some(task) = self.running.take_if(|task| task.is_finished()) {
+            match task.await {
+                Ok(Ok(round)) => {
+                    for note in &round.notes {
+                        log_line(&winboat_log_path(), "INFO", note);
+                    }
+                    self.finished = !round.again;
+                }
+                Ok(Err(err)) => log_line(&winboat_log_path(), "WARN", &err),
+                Err(err) => log_line(&winboat_log_path(), "WARN", &err.to_string()),
+            }
+            self.not_before = Some(Instant::now() + UPKEEP_RETRY_DELAY);
+        }
+        if self.finished
+            || self.running.is_some()
+            || self.attempts >= UPKEEP_ATTEMPTS
+            || self.not_before.is_some_and(|at| Instant::now() < at)
+        {
+            return;
+        }
+        self.attempts += 1;
+        let update_zip = resolve_guest_server_dist_dir(app)
+            .map(|dir| dir.join("update").join("winboat_guest_server.zip"))
+            .filter(|zip| zip.is_file());
+        self.running = Some(tokio::task::spawn_blocking(move || {
+            keep_guest_current(update_zip.as_deref(), shared_gpu)
+        }));
+    }
+}
+
+/// Asks Windows which GPU drivers it has: once per VM start, and on until all are installed.
+#[derive(Default)]
+struct DriverCheck {
+    finished: bool,
+    not_before: Option<Instant>,
+    last_error: Option<String>,
+    running: Option<JoinHandle<Result<Option<GuestGpuDrivers>, String>>>,
+}
+
+impl DriverCheck {
+    async fn poll(&mut self, state: &AppState) {
+        if let Some(task) = self.running.take_if(|task| task.is_finished()) {
+            match task.await {
+                Ok(Ok(Some(found))) => {
+                    self.finished = found.nvidia && found.display && found.identity;
+                    let mut cfg = state.config.write().await;
+                    let mut gpu = cfg.gpu.clone();
+                    note_guest_drivers(&mut gpu, found);
+                    if gpu != cfg.gpu {
+                        cfg.gpu = gpu;
+                        let _ = save_config(&cfg);
+                        log_line(
+                            &winboat_log_path(),
+                            "INFO",
+                            &format!("GPU drivers in Windows: {found:?}"),
+                        );
+                    }
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    if self.last_error.as_ref() != Some(&err) {
+                        log_line(&winboat_log_path(), "WARN", &err);
+                        self.last_error = Some(err);
+                    }
+                }
+                Err(err) => log_line(&winboat_log_path(), "WARN", &err.to_string()),
+            }
+            self.not_before = Some(Instant::now() + DRIVER_CHECK_INTERVAL);
+        }
+        if self.finished
+            || self.running.is_some()
+            || self.not_before.is_some_and(|at| Instant::now() < at)
+        {
+            return;
+        }
+        self.running = Some(tokio::task::spawn_blocking(guest_gpu_drivers_sync));
+    }
+}
+
+fn note_guest_drivers(gpu: &mut GpuConfig, found: GuestGpuDrivers) {
+    gpu.driver_installed = found.nvidia;
+    gpu.display_driver_installed = found.display;
+    gpu.vendor_identity_staged = found.identity;
+    if gpu.guest_drivers_ready() {
+        gpu.attach_drivers_iso = false;
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -54,6 +221,9 @@ pub fn run() {
                 let mut was_online = false;
                 let mut last_snapshot: Option<VmStateSnapshot> = None;
                 let mut mem_ctrl = DynamicMemoryController::default();
+                let mut last_auto_grow: Option<Instant> = None;
+                let mut upkeep = GuestUpkeep::default();
+                let mut driver_check = DriverCheck::default();
 
                 loop {
                     let state = handle.state::<AppState>();
@@ -76,16 +246,6 @@ pub fn run() {
                             .unwrap_or_default()
                     } else {
                         Default::default()
-                    };
-
-                    let rdp_connected = if is_online && cfg_snap.rdp.rdp_monitoring_enabled {
-                        tokio::task::spawn_blocking(guest_rdp_status_sync)
-                            .await
-                            .ok()
-                            .and_then(|r| r.ok())
-                            .unwrap_or(false)
-                    } else {
-                        false
                     };
 
                     // Dynamic host-shared memory controller & RSS reporting
@@ -113,13 +273,11 @@ pub fn run() {
                                             .and_then(|s| s.available_bytes.or(s.free_bytes))
                                             .map(|b| b / (1024 * 1024));
                                         let (host_total_mib, host_avail_mib) = read_host_memory_mib();
-                                        let guest_min_mib = (cfg_snap.vm.ram_min_gb.max(2) as u64) * 1024;
                                         if let Some(target_mib) = mem_ctrl.plan_adjustment(
                                             host_total_mib,
                                             host_avail_mib,
                                             ram_ceiling_mb,
                                             actual_mib,
-                                            guest_min_mib,
                                             guest_usable_mib,
                                         ) {
                                             let _ = qmp
@@ -135,19 +293,24 @@ pub fn run() {
                         mem_ctrl.reset();
                     }
 
-                    // Dynamic storage tracking & optional auto-grow ceiling
+                    // Dynamic storage tracking & auto-grow ceiling
                     let disk_host_actual_mb = inspect_disk_actual_mb(&cfg_snap.vm.disk_path);
                     let disk_virtual_ceiling_mb = (cfg_snap.vm.disk_space_gb as u64) * 1024;
                     if is_online
-                        && cfg_snap.vm.dynamic_storage
-                        && cfg_snap.vm.auto_grow_disk
-                        && metrics.disk.percentage >= 90.0
-                        && metrics.disk.total > 0
+                        && last_auto_grow.is_none_or(|at| at.elapsed() >= AUTO_GROW_INTERVAL)
+                        && auto_grow_disk(&state, &cfg_snap.vm, &metrics.disk).await
                     {
-                        let mut cfg_grow = cfg_snap.clone();
-                        if let Ok(new_gb) = state.qemu.expand_disk(&mut cfg_grow, 64).await {
-                            let mut guard = state.config.write().await;
-                            guard.vm.disk_space_gb = new_gb;
+                        last_auto_grow = Some(Instant::now());
+                    }
+
+                    // Guest server and guest tools, once per start of the VM
+                    if status != VmStatus::Running {
+                        upkeep = GuestUpkeep::default();
+                        driver_check = DriverCheck::default();
+                    } else if is_online {
+                        upkeep.poll(&handle, shared_gpu_active).await;
+                        if cfg_snap.gpu.mode == GpuMode::Shared {
+                            driver_check.poll(&state).await;
                         }
                     }
 
@@ -177,7 +340,6 @@ pub fn run() {
                     let snapshot = VmStateSnapshot {
                         status: Some(status),
                         is_online,
-                        rdp_connected,
                         metrics,
                         host_ram_rss_mb,
                         ram_actual_mb,
@@ -187,14 +349,17 @@ pub fn run() {
                         disk_virtual_ceiling_mb,
                         active_cpu_threads,
                         shared_gpu_active,
+                        gpu_drivers_installed: cfg_snap.gpu.guest_drivers_ready(),
+                        gpu_restart_needed: shared_gpu_active
+                            && cfg_snap.gpu.guest_drivers_ready()
+                            && state.qemu.started_without_gpu_identity().await,
                     };
                     *state.vm_snapshot.write().await = snapshot.clone();
                     if last_snapshot.as_ref() != Some(&snapshot) {
                         last_snapshot = Some(snapshot.clone());
                         let _ = handle.emit("vm-state-updated", snapshot);
                     }
-                    let sleep_secs = if status == VmStatus::Running { 3 } else { 3 };
-                    tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
+                    tokio::time::sleep(POLL_INTERVAL).await;
                 }
             });
             Ok(())
@@ -202,9 +367,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_host_username,
             commands::get_host_specs_cmd,
-            commands::get_memory_info_cmd,
             commands::get_disk_space_cmd,
-            commands::check_path_writable_cmd,
             commands::get_log_paths,
             commands::is_installed_cmd,
             commands::get_config_cmd,
@@ -223,8 +386,6 @@ pub fn run() {
             commands::reset_winboat_cmd,
             commands::get_gpu_overview_cmd,
             commands::install_shared_gpu_runtime_cmd,
-            commands::build_guest_drivers_iso_cmd,
-            commands::set_cpu_priority_cmd,
             commands::reclaim_disk_space_cmd,
             commands::expand_disk_ceiling_cmd,
             commands::list_usb_devices_cmd,
@@ -233,4 +394,21 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_disc_stays_until_windows_has_everything() {
+        let mut gpu = GpuConfig::default();
+        note_guest_drivers(&mut gpu, GuestGpuDrivers { nvidia: true, display: true, identity: false });
+        assert!(gpu.driver_installed && !gpu.guest_drivers_ready() && gpu.attach_drivers_iso);
+        note_guest_drivers(&mut gpu, GuestGpuDrivers { nvidia: true, display: true, identity: true });
+        assert!(gpu.guest_drivers_ready() && !gpu.attach_drivers_iso);
+        // A Windows without the package must not be started with NVIDIA's number
+        note_guest_drivers(&mut gpu, GuestGpuDrivers { nvidia: false, display: false, identity: false });
+        assert!(!gpu.vendor_identity_staged);
+    }
 }

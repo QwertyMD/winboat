@@ -3,6 +3,8 @@ use std::path::PathBuf;
 pub const GUEST_API_PORT: u16 = 7148;
 pub const GUEST_UPDATE_PORT: u16 = 7150;
 pub const GUEST_RDP_PORT: u16 = 3389;
+/// Guesthouse's agent in Windows, which the desktop viewer talks to.
+pub const GUESTHOUSE_AGENT_PORT: u16 = 8765;
 
 pub const HOST_API_PORT: u16 = 47271;
 pub const HOST_RDP_PORT: u16 = 47273;
@@ -10,13 +12,7 @@ pub const HOST_UPDATE_PORT: u16 = 47274;
 pub const HOST_VNC_DISPLAY: u16 = 0;
 pub const HOST_VNC_PORT: u16 = 5900;
 
-pub const MIN_HOST_RAM_GB: u32 = 4;
-pub const MIN_VM_RAM_GB: u32 = 2;
-pub const RECOMMENDED_VM_RAM_GB: u32 = 4;
-pub const MIN_DYNAMIC_RAM_GB: u32 = 2;
-pub const MIN_DISK_GB: u32 = 32;
 pub const DEFAULT_DYNAMIC_DISK_GB: u32 = 256;
-pub const DEFAULT_HOST_WINDOW_MIB: u32 = 4096;
 
 pub const USB_VID_BLACKLIST: &[&str] = &["1d6b:"];
 
@@ -49,10 +45,6 @@ pub fn winboat_log_path() -> PathBuf {
 
 pub fn qemu_log_path() -> PathBuf {
     winboat_dir().join("qemu.log")
-}
-
-pub fn avgpu_log_path() -> PathBuf {
-    winboat_dir().join("avgpu.log")
 }
 
 pub fn qmp_sock_path() -> PathBuf {
@@ -115,16 +107,17 @@ pub fn guesthouse_machine_json_path() -> PathBuf {
     guesthouse_machine_dir().join("machine.json")
 }
 
+/// The secret the desktop viewer sends with each request to the agent in Windows.
+pub fn guesthouse_agent_token_path() -> PathBuf {
+    guesthouse_machine_dir().join("guest.token")
+}
+
 pub fn gpupv_daemon_log_path() -> PathBuf {
     winboat_dir().join("gpupv-daemon.log")
 }
 
 pub fn gpupv_daemon_pid_path() -> PathBuf {
     winboat_dir().join("gpupv-daemon.pid")
-}
-
-pub fn shader_cache_dir() -> PathBuf {
-    winboat_dir().join("shader-cache")
 }
 
 pub fn drivers_iso_path() -> PathBuf {

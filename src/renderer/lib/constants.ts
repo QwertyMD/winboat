@@ -11,12 +11,6 @@ export const WINDOWS_VERSIONS: Record<string, string> = {
 export type WindowsVersionKey = keyof typeof WINDOWS_VERSIONS;
 
 export const MIN_HOST_RAM_GB = 4;
-export const MIN_VM_RAM_GB = 2;
-export const RECOMMENDED_VM_RAM_GB = 4;
-export const MIN_DISK_GB = 32;
-export const DEFAULT_DYNAMIC_DISK_GB = 256;
-
-export const HOST_VNC_PORT = 5900;
-export const HOST_API_PORT = 47271;
-export const HOST_RDP_PORT = 47273;
-export const HOST_UPDATE_PORT = 47274;
+export const MIN_VM_RAM_GB = 4;
+/** Kept for Linux. The backend holds the shared GPU VM to the same limits. */
+export const HOST_RESERVED_RAM_GB = 4;
