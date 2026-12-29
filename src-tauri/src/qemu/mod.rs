@@ -201,6 +201,19 @@ impl QemuManager {
         Self::tail_file(&gpupv_daemon_log_path(), 20)
     }
 
+    fn stop_stale_vm_scope() {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", SYSTEMD_VM_SCOPE_UNIT])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "reset-failed", SYSTEMD_VM_SCOPE_UNIT])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
     async fn stop_aux_children(guard: &mut ProcHandles) {
         if let Some(mut daemon) = guard.gpupv_daemon.take() {
             let _ = daemon.kill().await;
@@ -236,6 +249,7 @@ impl QemuManager {
         let _ = fs::remove_file(swtpm_pid_path());
         let _ = fs::remove_file(gpupv_daemon_pid_path());
         let _ = fs::remove_file(qmp_sock_path());
+        Self::stop_stale_vm_scope();
     }
 
     pub async fn get_status(&self) -> VmStatus {
@@ -627,6 +641,10 @@ impl QemuManager {
 
         // systemd-run --scope execs QEMU in place, so the memfds from pre_exec and the pid carry over
         let use_scope = systemd_user_scope_available();
+        if use_scope {
+            // Orphaned Samba helpers from a crashed QEMU can keep the previous transient scope active.
+            Self::stop_stale_vm_scope();
+        }
         let mut qemu_cmd = if use_scope {
             let mut c = Command::new("systemd-run");
             c.args([

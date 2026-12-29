@@ -999,6 +999,35 @@ if ($NvReady) {
     }
 }
 
+# Install Guesthouse's nvapi64.dll shim (replacing any leftover LSW avgpu stub) and repair SysWOW64\nvapi.dll
+$NvapiShim = Join-Path $GuestDir 'nvapi64.dll'
+$SysNvapi64 = 'C:\Windows\System32\nvapi64.dll'
+if (Test-Path -LiteralPath $NvapiShim) {
+    $srcLen = (Get-Item -LiteralPath $NvapiShim).Length
+    $dstLen = if (Test-Path -LiteralPath $SysNvapi64) { (Get-Item -LiteralPath $SysNvapi64).Length } else { 0 }
+    if ($dstLen -ne $srcLen) {
+        Get-ChildItem 'C:\Windows\System32' -Filter 'nvapi64.dll.*.old' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $SysNvapi64) {
+            Move-Item -LiteralPath $SysNvapi64 -Destination "$SysNvapi64.$([DateTime]::UtcNow.Ticks).old" -Force -ErrorAction SilentlyContinue
+        }
+        Copy-Item -LiteralPath $NvapiShim -Destination $SysNvapi64 -Force
+        Write-Host "      Installed Guesthouse nvapi64.dll shim." -ForegroundColor Green
+    }
+}
+$StoreNvapi32 = Join-Path $StoreDir 'nvapi.dll'
+$WowNvapi32 = 'C:\Windows\SysWOW64\nvapi.dll'
+if (Test-Path -LiteralPath $StoreNvapi32) {
+    $wowVer = if (Test-Path -LiteralPath $WowNvapi32) { (Get-Item -LiteralPath $WowNvapi32).VersionInfo.FileVersion } else { '' }
+    if (-not $wowVer) {
+        Get-ChildItem 'C:\Windows\SysWOW64' -Filter 'nvapi.dll.*.old' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $WowNvapi32) {
+            Move-Item -LiteralPath $WowNvapi32 -Destination "$WowNvapi32.$([DateTime]::UtcNow.Ticks).old" -Force -ErrorAction SilentlyContinue
+        }
+        Copy-Item -LiteralPath $StoreNvapi32 -Destination $WowNvapi32 -Force
+        Write-Host "      Repaired SysWOW64\nvapi.dll from HostDriverStore." -ForegroundColor Green
+    }
+}
+
 # 4. Install and instantiate root-enumerated GuesthouseDisplay virtual monitor (zero-copy frames.sock)
 $DispDir = Join-Path $Root 'display-driver'
 $SignScript = Join-Path $DispDir 'sign-and-install.ps1'
@@ -1333,6 +1362,7 @@ nvapi.dll
         assert!(!INSTALL_DRIVERS_PS1.contains("window-speed.ps1"));
         assert!(INSTALL_DRIVERS_PS1.contains("nv-media-foundation.ps1"));
         assert!(INSTALL_DRIVERS_PS1.contains("nv-card-id.txt"));
+        assert!(INSTALL_DRIVERS_PS1.contains("nvapi64.dll"));
         assert!(INSTALL_DRIVERS_PS1.contains("bEnumerateHWBeforeSW"));
     }
 
