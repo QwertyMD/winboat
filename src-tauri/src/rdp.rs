@@ -1,5 +1,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::config::{log_line, AppConfig, MultiMonitorMode};
@@ -8,6 +10,86 @@ use crate::constants::{
     winboat_log_path, HOST_RDP_PORT, HOST_VNC_PORT,
 };
 use crate::gpu::runtime::detect_shared_gpu_runtime;
+
+#[derive(Default)]
+pub(crate) struct ViewerRegistry {
+    pids: Mutex<Vec<u32>>,
+    shutting_down: AtomicBool,
+}
+
+impl ViewerRegistry {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn register(&self, pid: u32) {
+        if let Ok(mut guard) = self.pids.lock() {
+            if !guard.contains(&pid) {
+                guard.push(pid);
+            }
+        }
+    }
+
+    pub(crate) fn unregister(&self, pid: u32) {
+        if let Ok(mut guard) = self.pids.lock() {
+            guard.retain(|&p| p != pid);
+        }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0
+    }
+
+    pub(crate) fn close_all(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let pids = self
+            .pids
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+
+        let mut live = Vec::new();
+        for pid in pids {
+            if Self::pid_alive(pid) {
+                unsafe {
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+                live.push(pid);
+            }
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while !live.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            live.retain(|&pid| Self::pid_alive(pid));
+        }
+
+        for pid in live {
+            if Self::pid_alive(pid) {
+                unsafe {
+                    libc::kill(pid as i32, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+fn viewers() -> &'static ViewerRegistry {
+    static VIEWERS: OnceLock<ViewerRegistry> = OnceLock::new();
+    VIEWERS.get_or_init(ViewerRegistry::new)
+}
+
+pub fn is_viewer_shutdown_active() -> bool {
+    viewers().is_shutting_down()
+}
+
+pub fn close_all_viewers() {
+    viewers().close_all();
+}
 
 #[derive(Debug, Clone)]
 pub struct FreeRdpInstallation {
@@ -115,9 +197,12 @@ pub fn build_desktop_freerdp_args_for_client(config: &AppConfig, bin: &str) -> V
 }
 
 pub fn open_vnc_console() -> Result<(), String> {
+    if is_viewer_shutdown_active() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let target = format!("127.0.0.1:{HOST_VNC_PORT}");
     let vnc_url = format!("vnc://{target}");
-    let viewers: &[(&str, Vec<String>)] = &[
+    let viewers_list: &[(&str, Vec<String>)] = &[
         ("vncviewer", vec!["-Maximize=1".to_string(), target.clone()]),
         ("remote-viewer", vec![vnc_url.clone()]),
         ("remmina", vec!["-c".to_string(), vnc_url.clone()]),
@@ -126,7 +211,7 @@ pub fn open_vnc_console() -> Result<(), String> {
             vec!["127.0.0.1".to_string(), HOST_VNC_PORT.to_string()],
         ),
     ];
-    for (viewer, viewer_args) in viewers {
+    for (viewer, viewer_args) in viewers_list {
         if crate::specs::command_exists(viewer) {
             let mut child = Command::new(viewer)
                 .args(viewer_args)
@@ -135,8 +220,11 @@ pub fn open_vnc_console() -> Result<(), String> {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("Failed launching {viewer}: {e}"))?;
+            let pid = child.id();
+            viewers().register(pid);
             std::thread::spawn(move || {
                 let _ = child.wait();
+                viewers().unregister(pid);
             });
             return Ok(());
         }
@@ -149,8 +237,11 @@ pub fn open_vnc_console() -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed opening VNC URL: {e}"))?;
+    let pid = child.id();
+    viewers().register(pid);
     std::thread::spawn(move || {
         let _ = child.wait();
+        viewers().unregister(pid);
     });
     Ok(())
 }
@@ -178,6 +269,9 @@ pub(crate) fn should_retry_early_rdp_drop(
 }
 
 pub fn open_guesthouse_screen() -> Result<(), String> {
+    if is_viewer_shutdown_active() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let runtime = detect_shared_gpu_runtime();
     let screen_bin = runtime
         .screen_binary
@@ -227,8 +321,12 @@ pub fn open_guesthouse_screen() -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed launching guesthouse-screen: {e}"))?;
 
+    let pid = child.id();
+    viewers().register(pid);
     std::thread::spawn(move || {
-        match child.wait_with_output() {
+        let output = child.wait_with_output();
+        viewers().unregister(pid);
+        match output {
             Ok(output) => {
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -260,6 +358,9 @@ pub fn open_guesthouse_screen() -> Result<(), String> {
 }
 
 pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
+    if is_viewer_shutdown_active() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let install = find_freerdp()
         .ok_or_else(|| "FreeRDP 3.x (xfreerdp3 / wlfreerdp3) not found on system.".to_string())?;
     let args = build_desktop_freerdp_args_for_client(config, &install.bin);
@@ -293,16 +394,22 @@ pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed launching FreeRDP: {e}"))?;
+    let initial_pid = child.id();
+    viewers().register(initial_pid);
     let viewer_label = install.display();
     std::thread::spawn(move || {
         const MAX_ATTEMPTS: u8 = 3;
         let mut current_child = child;
+        let mut current_pid = initial_pid;
         for attempt in 1..=MAX_ATTEMPTS {
-            match current_child.wait_with_output() {
+            let output = current_child.wait_with_output();
+            viewers().unregister(current_pid);
+            match output {
                 Ok(output) => {
                     let elapsed = started.elapsed();
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     if attempt < MAX_ATTEMPTS
+                        && !is_viewer_shutdown_active()
                         && should_retry_early_rdp_drop(elapsed, output.status.success(), &stderr)
                     {
                         log_line(
@@ -316,6 +423,9 @@ pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
                             ),
                         );
                         std::thread::sleep(Duration::from_millis(700));
+                        if is_viewer_shutdown_active() {
+                            break;
+                        }
                         started = Instant::now();
                         match Command::new(&install.bin)
                             .args(&install.prefix_args)
@@ -326,6 +436,8 @@ pub fn open_windows_desktop(config: &AppConfig) -> Result<(), String> {
                             .spawn()
                         {
                             Ok(next) => {
+                                current_pid = next.id();
+                                viewers().register(current_pid);
                                 current_child = next;
                                 continue;
                             }
@@ -445,5 +557,21 @@ mod tests {
             false,
             "ERRCONNECT_LOGON_FAILURE"
         ));
+    }
+
+    #[test]
+    fn viewer_registry_tracks_and_terminates_live_child() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep should spawn");
+        let pid = child.id();
+        let reg = ViewerRegistry::new();
+        reg.register(pid);
+        assert!(!reg.is_shutting_down());
+        reg.close_all();
+        assert!(reg.is_shutting_down());
+        let status = child.wait().expect("child should reap after SIGTERM");
+        assert!(!status.success());
     }
 }

@@ -124,12 +124,118 @@ struct ProcHandles {
     qemu: Option<Child>,
     swtpm: Option<Child>,
     gpupv_daemon: Option<Child>,
+    last_qemu_pid: Option<i32>,
+    shutting_down: bool,
     last_error: Option<String>,
     shared_gpu_active: bool,
     /// Whether this start gave Windows NVIDIA's PCI number. Unknown for a VM from an earlier run.
     gpu_identity: Option<bool>,
     active_cpu_threads: u32,
     ram_ceiling_mb: u64,
+}
+
+async fn terminate_pid_gracefully(pid: i32, grace: Duration) {
+    if pid <= 0 || unsafe { libc::kill(pid, 0) } != 0 {
+        return;
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let deadline = tokio::time::Instant::now() + grace;
+    while tokio::time::Instant::now() < deadline {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        let kill_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        while tokio::time::Instant::now() < kill_deadline {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+async fn terminate_child_gracefully(mut child: Child, grace: Duration) {
+    if let Some(pid) = child.id() {
+        let rc = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        if rc == 0 && tokio::time::timeout(grace, child.wait()).await.is_ok() {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+pub(crate) fn is_qemu_smb_cmdline(cmdline: &[u8], qemu_pid: i32) -> bool {
+    let args: Vec<&str> = cmdline
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| std::str::from_utf8(s).ok())
+        .collect();
+    let Some(exe) = args.first() else {
+        return false;
+    };
+    let is_smbd = Path::new(exe)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "smbd");
+    if !is_smbd {
+        return false;
+    }
+    let marker = format!("/tmp/qemu-smb.{qemu_pid}-");
+    args.iter().skip(1).any(|arg| arg.contains(&marker))
+}
+
+async fn stop_qemu_samba_helpers(qemu_pid: Option<i32>) {
+    let Some(qpid) = qemu_pid else {
+        return;
+    };
+    let mut smbd_pids = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<i32>() else {
+                continue;
+            };
+            if let Ok(cmdline) = fs::read(entry.path().join("cmdline")) {
+                if is_qemu_smb_cmdline(&cmdline, qpid) {
+                    smbd_pids.push(pid);
+                }
+            }
+        }
+    }
+    for pid in smbd_pids {
+        terminate_pid_gracefully(pid, Duration::from_secs(2)).await;
+    }
+
+    let prefix = format!("qemu-smb.{qpid}-");
+    if let Ok(entries) = fs::read_dir("/tmp") {
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+struct TakenAux {
+    gpupv_daemon: Option<Child>,
+    swtpm: Option<Child>,
+    daemon_pid: Option<i32>,
+    swtpm_pid: Option<i32>,
+    last_qemu_pid: Option<i32>,
 }
 
 pub struct QemuManager {
@@ -214,25 +320,38 @@ impl QemuManager {
             .status();
     }
 
-    async fn stop_aux_children(guard: &mut ProcHandles) {
-        if let Some(mut daemon) = guard.gpupv_daemon.take() {
-            let _ = daemon.kill().await;
-            let _ = daemon.wait().await;
+    fn take_aux_handles(guard: &mut ProcHandles) -> TakenAux {
+        let daemon_pid = Self::read_pid_alive(&gpupv_daemon_pid_path());
+        let swtpm_pid = Self::read_pid_alive(&swtpm_pid_path());
+        let gpupv_daemon = guard.gpupv_daemon.take();
+        let swtpm = guard.swtpm.take();
+        let last_qemu_pid = guard.last_qemu_pid.take();
+        guard.shared_gpu_active = false;
+        guard.gpu_identity = None;
+        guard.active_cpu_threads = 0;
+        guard.ram_ceiling_mb = 0;
+        TakenAux {
+            gpupv_daemon,
+            swtpm,
+            daemon_pid,
+            swtpm_pid,
+            last_qemu_pid,
         }
-        if let Some(mut tpm) = guard.swtpm.take() {
-            let _ = tpm.kill().await;
-            let _ = tpm.wait().await;
+    }
+
+    async fn finish_aux_cleanup(aux: TakenAux, install_folder: Option<&str>) {
+        if let Some(daemon) = aux.gpupv_daemon {
+            terminate_child_gracefully(daemon, Duration::from_secs(2)).await;
+        } else if let Some(pid) = aux.daemon_pid {
+            terminate_pid_gracefully(pid, Duration::from_secs(2)).await;
         }
-        if let Some(pid) = Self::read_pid_alive(&gpupv_daemon_pid_path()) {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
+        if let Some(tpm) = aux.swtpm {
+            terminate_child_gracefully(tpm, Duration::from_secs(1)).await;
+        } else if let Some(pid) = aux.swtpm_pid {
+            terminate_pid_gracefully(pid, Duration::from_secs(1)).await;
         }
-        if let Some(pid) = Self::read_pid_alive(&swtpm_pid_path()) {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
+        Self::stop_stale_vm_scope();
+        stop_qemu_samba_helpers(aux.last_qemu_pid).await;
         let run_dir = gpupv_run_dir();
         for sock in [
             "global.sock",
@@ -245,28 +364,43 @@ impl QemuManager {
         ] {
             let _ = fs::remove_file(run_dir.join(sock));
         }
+        if let Some(folder) = install_folder.filter(|s| !s.trim().is_empty()) {
+            let _ = fs::remove_file(PathBuf::from(folder).join("tpm").join("swtpm.sock"));
+        }
         let _ = fs::remove_file(qemu_pid_path());
         let _ = fs::remove_file(swtpm_pid_path());
         let _ = fs::remove_file(gpupv_daemon_pid_path());
         let _ = fs::remove_file(qmp_sock_path());
-        Self::stop_stale_vm_scope();
+    }
+
+    async fn cleanup_runtime(&self, install_folder: &str) {
+        let aux = {
+            let mut guard = self.handles.lock().await;
+            Self::take_aux_handles(&mut guard)
+        };
+        let folder = (!install_folder.trim().is_empty()).then_some(install_folder);
+        Self::finish_aux_cleanup(aux, folder).await;
     }
 
     pub async fn get_status(&self) -> VmStatus {
-        let mut guard = self.handles.lock().await;
-        if let Some(ref mut child) = guard.qemu {
-            match child.try_wait() {
-                Ok(None) => {}
-                Ok(Some(_)) | Err(_) => {
-                    guard.qemu = None;
-                    guard.shared_gpu_active = false;
-                    Self::stop_aux_children(&mut guard).await;
+        let mut taken_aux = None;
+        let (alive, has_err) = {
+            let mut guard = self.handles.lock().await;
+            if let Some(ref mut child) = guard.qemu {
+                match child.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(_)) | Err(_) => {
+                        guard.qemu = None;
+                        taken_aux = Some(Self::take_aux_handles(&mut guard));
+                    }
                 }
             }
+            let alive = guard.qemu.is_some() || Self::read_pid_alive(&qemu_pid_path()).is_some();
+            (alive, guard.last_error.is_some())
+        };
+        if let Some(aux) = taken_aux {
+            Self::finish_aux_cleanup(aux, None).await;
         }
-        let alive = guard.qemu.is_some() || Self::read_pid_alive(&qemu_pid_path()).is_some();
-        let has_err = guard.last_error.is_some();
-        drop(guard);
 
         if !alive {
             return if has_err {
@@ -292,14 +426,16 @@ impl QemuManager {
     }
 
     pub async fn start_vm(&self, config: &AppConfig, install_mode: bool) -> Result<String, String> {
+        if self.handles.lock().await.shutting_down {
+            return Err("WinBoat is shutting down.".to_string());
+        }
         if matches!(self.get_status().await, VmStatus::Running | VmStatus::Paused) {
             return Ok("VM is already running.".to_string());
         }
         let started = self.launch_vm(config, install_mode).await;
         if started.is_err() {
             // The GPU daemon and swtpm start before QEMU, and hold the card and the TPM without it
-            let mut guard = self.handles.lock().await;
-            Self::stop_aux_children(&mut guard).await;
+            self.cleanup_runtime(&config.vm.install_folder).await;
         }
         started
     }
@@ -336,6 +472,9 @@ impl QemuManager {
     }
 
     async fn launch_vm(&self, config: &AppConfig, install_mode: bool) -> Result<String, String> {
+        if self.handles.lock().await.shutting_down {
+            return Err("WinBoat is shutting down.".to_string());
+        }
         let install_dir = PathBuf::from(&config.vm.install_folder);
         fs::create_dir_all(&install_dir)
             .map_err(|e| format!("Failed creating install dir: {e}"))?;
@@ -683,16 +822,19 @@ impl QemuManager {
 
         if let Some(pid) = child.id() {
             let _ = fs::write(qemu_pid_path(), pid.to_string());
+            self.handles.lock().await.last_qemu_pid = Some(pid as i32);
         }
 
         tokio::time::sleep(Duration::from_millis(500)).await;
         if let Ok(Some(status)) = child.try_wait() {
             let tail = Self::tail_qemu_log();
             let err_msg = format!("QEMU exited immediately ({status}):\n{tail}");
-            let mut guard = self.handles.lock().await;
-            guard.last_error = Some(err_msg.clone());
-            guard.shared_gpu_active = false;
-            Self::stop_aux_children(&mut guard).await;
+            let aux = {
+                let mut guard = self.handles.lock().await;
+                guard.last_error = Some(err_msg.clone());
+                Self::take_aux_handles(&mut guard)
+            };
+            Self::finish_aux_cleanup(aux, Some(&config.vm.install_folder)).await;
             return Err(err_msg);
         }
 
@@ -715,16 +857,26 @@ impl QemuManager {
         })
     }
 
-    pub async fn stop_vm(&self, _config: &AppConfig, force: bool) -> Result<String, String> {
+    pub async fn stop_vm(&self, config: &AppConfig, force: bool) -> Result<String, String> {
+        let qemu_pid = self.active_qemu_pid().await;
+        if let Some(pid) = qemu_pid {
+            let mut guard = self.handles.lock().await;
+            if guard.last_qemu_pid.is_none() {
+                guard.last_qemu_pid = Some(pid);
+            }
+        }
         if !force {
             let sock = qmp_sock_path();
             if sock.exists() {
                 if let Ok(mut qmp) = QmpClient::connect(&sock).await {
+                    if let Ok(false) = qmp.query_status_running().await {
+                        let _ = qmp.cont().await;
+                    }
                     let _ = qmp.system_powerdown().await;
                     for _ in 0..45 {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         if self.get_status().await == VmStatus::Stopped {
-                            self.cleanup_tpm_and_pids().await;
+                            self.cleanup_runtime(&config.vm.install_folder).await;
                             return Ok("VM shut down cleanly.".to_string());
                         }
                     }
@@ -732,33 +884,30 @@ impl QemuManager {
             }
         }
 
-        {
+        let qemu_child = {
             let mut guard = self.handles.lock().await;
-            if let Some(ref mut child) = guard.qemu {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-            guard.qemu = None;
             guard.last_error = None;
-            guard.shared_gpu_active = false;
+            guard.qemu.take()
+        };
+        if let Some(child) = qemu_child {
+            terminate_child_gracefully(child, Duration::from_secs(3)).await;
+        } else if let Some(pid) = Self::read_pid_alive(&qemu_pid_path()).or(qemu_pid) {
+            terminate_pid_gracefully(pid, Duration::from_secs(3)).await;
         }
-        if let Some(pid) = Self::read_pid_alive(&qemu_pid_path()) {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
-        let _ = Command::new("systemctl")
-            .args(["--user", "stop", SYSTEMD_VM_SCOPE_UNIT])
-            .status()
-            .await;
-        self.cleanup_tpm_and_pids().await;
+        self.cleanup_runtime(&config.vm.install_folder).await;
         Ok("VM stopped.".to_string())
     }
 
-    async fn cleanup_tpm_and_pids(&self) {
-        let mut guard = self.handles.lock().await;
-        guard.shared_gpu_active = false;
-        Self::stop_aux_children(&mut guard).await;
+    pub async fn shutdown_everything(&self, config: &AppConfig) {
+        self.handles.lock().await.shutting_down = true;
+        let status = self.get_status().await;
+        let alive = !matches!(status, VmStatus::Stopped | VmStatus::Error)
+            || self.active_qemu_pid().await.is_some();
+        if alive {
+            log_line(&winboat_log_path(), "INFO", "Shutting down running VM...");
+            let _ = self.stop_vm(config, false).await;
+        }
+        self.cleanup_runtime(&config.vm.install_folder).await;
     }
 
     pub async fn restart_vm(&self, config: &AppConfig) -> Result<String, String> {
@@ -827,5 +976,35 @@ impl QemuManager {
             let _ = fs::remove_dir_all(&wb);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_only_target_qemu_samba_cmdline() {
+        let matching = b"/usr/sbin/smbd\0-s\0/tmp/qemu-smb.12345-abc/smb.conf\0";
+        assert!(is_qemu_smb_cmdline(matching, 12345));
+        assert!(!is_qemu_smb_cmdline(matching, 99999));
+
+        let other_bin = b"/usr/bin/cat\0/tmp/qemu-smb.12345-abc/smb.conf\0";
+        assert!(!is_qemu_smb_cmdline(other_bin, 12345));
+
+        let system_smbd = b"/usr/sbin/smbd\0--foreground\0--no-process-group\0";
+        assert!(!is_qemu_smb_cmdline(system_smbd, 12345));
+    }
+
+    #[tokio::test]
+    async fn terminate_pid_gracefully_stops_process() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep should spawn");
+        let pid = child.id().expect("child pid") as i32;
+        terminate_pid_gracefully(pid, Duration::from_secs(2)).await;
+        let status = child.wait().await.expect("child wait");
+        assert!(!status.success());
     }
 }

@@ -1,7 +1,8 @@
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 
 use crate::config::{merge_ui_config, save_config, AppConfig, GpuMode};
 use crate::constants::{
@@ -24,6 +25,25 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub qemu: Arc<QemuManager>,
     pub vm_snapshot: Arc<RwLock<VmStateSnapshot>>,
+    pub quitting: Arc<AtomicBool>,
+    pub shutdown_complete: Arc<AtomicBool>,
+    pub shutdown_tx: watch::Sender<bool>,
+    pub tray_handle: Arc<RwLock<Option<crate::tray::TrayHandle>>>,
+    pub tray_available: Arc<AtomicBool>,
+}
+
+impl AppState {
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    pub fn is_shutdown_complete(&self) -> bool {
+        self.shutdown_complete.load(Ordering::SeqCst)
+    }
+
+    pub fn has_tray(&self) -> bool {
+        self.tray_available.load(Ordering::SeqCst)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
@@ -126,6 +146,9 @@ pub async fn get_vm_state_cmd(state: State<'_, AppState>) -> Result<VmStateSnaps
 
 #[tauri::command]
 pub async fn start_vm_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    if state.is_quitting() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let cfg = state.config.read().await.clone();
     let install_mode = !cfg.vm.install_completed;
     state.qemu.start_vm(&cfg, install_mode).await
@@ -139,6 +162,9 @@ pub async fn stop_vm_cmd(state: State<'_, AppState>, force: bool) -> Result<Stri
 
 #[tauri::command]
 pub async fn restart_vm_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    if state.is_quitting() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let cfg = state.config.read().await.clone();
     state.qemu.restart_vm(&cfg).await
 }
@@ -155,6 +181,9 @@ pub async fn unpause_vm_cmd(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_windows_desktop_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    if state.is_quitting() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let cfg = state.config.read().await.clone();
     let (shared_gpu_active, _, _) = state.qemu.runtime_flags().await;
     let display_ready = gpupv_run_dir().join("display.sock").exists();
@@ -173,6 +202,9 @@ pub async fn open_windows_desktop_cmd(state: State<'_, AppState>) -> Result<(), 
 
 #[tauri::command]
 pub async fn open_windows_rdp_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    if state.is_quitting() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     let cfg = state.config.read().await.clone();
     tokio::task::spawn_blocking(move || open_windows_desktop(&cfg))
         .await
@@ -180,7 +212,10 @@ pub async fn open_windows_rdp_cmd(state: State<'_, AppState>) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn open_vm_console_cmd() -> Result<(), String> {
+pub async fn open_vm_console_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    if state.is_quitting() {
+        return Err("WinBoat is shutting down.".to_string());
+    }
     tokio::task::spawn_blocking(open_vnc_console)
         .await
         .map_err(|e| e.to_string())?

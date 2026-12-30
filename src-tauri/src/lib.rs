@@ -8,12 +8,14 @@ pub mod qemu;
 pub mod rdp;
 pub mod resources;
 pub mod specs;
+pub mod tray;
 pub mod usb;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::RwLock;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tokio::sync::{watch, RwLock};
 use tokio::task::JoinHandle;
 
 use crate::commands::{AppState, VmStateSnapshot};
@@ -193,6 +195,58 @@ fn note_guest_drivers(gpu: &mut GpuConfig, found: GuestGpuDrivers) {
     }
 }
 
+pub fn request_quit(app: AppHandle) {
+    let should_start = {
+        let state = app.state::<AppState>();
+        !state.quitting.swap(true, Ordering::SeqCst)
+    };
+    if !should_start {
+        return;
+    }
+
+    {
+        let state = app.state::<AppState>();
+        let _ = state.shutdown_tx.send(true);
+    }
+
+    log_line(
+        &winboat_log_path(),
+        "INFO",
+        "Quitting WinBoat; shutting down VM and closing all resources...",
+    );
+
+    let hide_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = hide_app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+    });
+
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(tray) = state.tray_handle.read().await.clone() {
+            let _ = tray
+                .update(|t| {
+                    t.quitting = true;
+                })
+                .await;
+        }
+
+        let _ = tokio::task::spawn_blocking(crate::rdp::close_all_viewers).await;
+
+        let cfg = state.config.read().await.clone();
+        state.qemu.shutdown_everything(&cfg).await;
+
+        if let Some(tray) = state.tray_handle.write().await.take() {
+            tray.shutdown().await;
+        }
+
+        log_line(&winboat_log_path(), "INFO", "WinBoat shutdown complete.");
+        state.shutdown_complete.store(true, Ordering::SeqCst);
+        app.exit(0);
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _lock = match InstanceLock::acquire() {
@@ -204,18 +258,92 @@ pub fn run() {
     };
 
     let initial_cfg = load_config();
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let state = AppState {
         config: Arc::new(RwLock::new(initial_cfg)),
         qemu: Arc::new(QemuManager::new()),
         vm_snapshot: Arc::new(RwLock::new(VmStateSnapshot::default())),
+        quitting: Arc::new(AtomicBool::new(false)),
+        shutdown_complete: Arc::new(AtomicBool::new(false)),
+        shutdown_tx,
+        tray_handle: Arc::new(RwLock::new(None)),
+        tray_available: Arc::new(AtomicBool::new(false)),
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        .difference(tauri_plugin_window_state::StateFlags::VISIBLE),
+                )
+                .build(),
+        )
         .manage(state)
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.state::<AppState>();
+                    if !state.is_quitting() {
+                        api.prevent_close();
+                        if state.has_tray() {
+                            let _ = window.hide();
+                        } else {
+                            request_quit(window.app_handle().clone());
+                        }
+                    } else if !state.is_shutdown_complete() {
+                        api.prevent_close();
+                    }
+                }
+            }
+        })
         .setup(|app| {
+            let tray_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::tray::spawn_tray(tray_app.clone()).await {
+                    Ok(handle) => {
+                        let state = tray_app.state::<AppState>();
+                        *state.tray_handle.write().await = Some(handle);
+                        state.tray_available.store(true, Ordering::SeqCst);
+                    }
+                    Err(err) => {
+                        log_line(
+                            &winboat_log_path(),
+                            "WARN",
+                            &format!(
+                                "System tray unavailable; closing window will quit WinBoat: {err}"
+                            ),
+                        );
+                    }
+                }
+            });
+
+            let sig_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut sigterm = signal(SignalKind::terminate()).ok();
+                let mut sigint = signal(SignalKind::interrupt()).ok();
+                tokio::select! {
+                    _ = async {
+                        if let Some(ref mut s) = sigterm {
+                            s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                    _ = async {
+                        if let Some(ref mut s) = sigint {
+                            s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                }
+                request_quit(sig_app);
+            });
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut was_online = false;
@@ -226,6 +354,9 @@ pub fn run() {
                 let mut driver_check = DriverCheck::default();
 
                 loop {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
                     let state = handle.state::<AppState>();
                     let status = state.qemu.get_status().await;
                     let cfg_snap = state.config.read().await.clone();
@@ -259,7 +390,11 @@ pub fn run() {
                         if let Some(pid) = state.qemu.active_qemu_pid().await {
                             host_ram_rss_mb = read_process_rss_mb(pid).unwrap_or(0);
                         }
-                        if cfg_snap.vm.dynamic_memory && ram_ceiling_mb > 0 && !shared_gpu_active {
+                        if !*shutdown_rx.borrow()
+                            && cfg_snap.vm.dynamic_memory
+                            && ram_ceiling_mb > 0
+                            && !shared_gpu_active
+                        {
                             let sock = qmp_sock_path();
                             if sock.exists() {
                                 if let Ok(mut qmp) = QmpClient::connect(&sock).await {
@@ -296,7 +431,8 @@ pub fn run() {
                     // Dynamic storage tracking & auto-grow ceiling
                     let disk_host_actual_mb = inspect_disk_actual_mb(&cfg_snap.vm.disk_path);
                     let disk_virtual_ceiling_mb = (cfg_snap.vm.disk_space_gb as u64) * 1024;
-                    if is_online
+                    if !*shutdown_rx.borrow()
+                        && is_online
                         && last_auto_grow.is_none_or(|at| at.elapsed() >= AUTO_GROW_INTERVAL)
                         && auto_grow_disk(&state, &cfg_snap.vm, &metrics.disk).await
                     {
@@ -307,14 +443,14 @@ pub fn run() {
                     if status != VmStatus::Running {
                         upkeep = GuestUpkeep::default();
                         driver_check = DriverCheck::default();
-                    } else if is_online {
+                    } else if is_online && !*shutdown_rx.borrow() {
                         upkeep.poll(&handle, shared_gpu_active).await;
                         if cfg_snap.gpu.mode == GpuMode::Shared {
                             driver_check.poll(&state).await;
                         }
                     }
 
-                    if is_online && !was_online {
+                    if is_online && !was_online && !*shutdown_rx.borrow() {
                         if !cfg_snap.vm.install_completed {
                             let mut cfg = state.config.write().await;
                             if !cfg.vm.install_completed {
@@ -359,7 +495,10 @@ pub fn run() {
                         last_snapshot = Some(snapshot.clone());
                         let _ = handle.emit("vm-state-updated", snapshot);
                     }
-                    tokio::time::sleep(POLL_INTERVAL).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(POLL_INTERVAL) => {}
+                        _ = shutdown_rx.changed() => { break; }
+                    }
                 }
             });
             Ok(())
@@ -392,8 +531,18 @@ pub fn run() {
             commands::add_usb_passthrough_cmd,
             commands::remove_usb_passthrough_cmd,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            let state = app_handle.state::<AppState>();
+            if !state.is_shutdown_complete() {
+                api.prevent_exit();
+                request_quit(app_handle.clone());
+            }
+        }
+    });
 }
 
 #[cfg(test)]
