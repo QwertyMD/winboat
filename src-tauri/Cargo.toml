@@ -1,6 +1,6 @@
 [package]
 name = "winboat"
-version = "0.11.3"
+version = "0.12.0"
 description = "Windows for Penguins"
 edition = "2021"
 

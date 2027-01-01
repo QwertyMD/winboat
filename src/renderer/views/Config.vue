@@ -1,222 +1,249 @@
 <template>
-    <div class="flex flex-col gap-10 overflow-x-hidden pb-12" :class="{ hidden: !maxNumCores }">
-        <!-- Resources -->
-        <div>
-            <x-label class="mb-4 text-neutral-300">Resources</x-label>
-            <div class="flex flex-col gap-4">
-                <ConfigCard
-                    icon="solar:cpu-bold"
-                    title="CPU"
-                    :desc="`Auto lets Windows use all ${logicalCpus} threads, shared with Linux`"
-                    type="dropdown"
-                    :options="cpuOptions"
-                    v-model:value="cpuChoice"
-                />
-
-                <ConfigCard
-                    icon="game-icons:ram"
-                    title="Memory"
-                    desc="Auto picks an amount that leaves enough for Linux"
-                    type="dropdown"
-                    :options="ramOptions"
-                    v-model:value="ramChoice"
-                />
-
-                <ConfigCard
-                    icon="fluent:folder-link-32-filled"
-                    title="Shared Folder"
-                    type="switch"
-                    v-model:value="wbConfig.config.vm.sharedFolderEnabled"
-                >
-                    <template #desc>
-                        Shares a host folder with Windows over QEMU user-net SMB at <span class="font-mono bg-neutral-700 rounded px-1">\\10.0.2.4\qemu</span> (auto-mapped to <span class="font-mono bg-neutral-700 rounded px-1">Z:</span>; requires <span class="font-mono bg-neutral-700 rounded px-1">samba</span>).
-                    </template>
-                </ConfigCard>
-
-                <ConfigCard
-                    v-if="wbConfig.config.vm.sharedFolderEnabled"
-                    icon="mdi:folder-cog"
-                    title="Shared Folder Location"
-                    type="custom"
-                >
-                    <template #desc>
-                        <span class="font-mono bg-neutral-700 rounded-md px-1 py-0.5">
-                            {{ wbConfig.config.vm.sharedFolderPath || "Not set" }}
-                        </span>
-                    </template>
-                    <x-button @click="selectSharedFolder">Browse</x-button>
-                </ConfigCard>
-
-                <div class="flex flex-col">
-                    <p class="my-0 text-yellow-500" v-for="(warning, k) of warnings" :key="`w-${k}`">⚠ {{ warning }}</p>
-                </div>
-            </div>
-        </div>
-
-        <!-- Shared Dynamic GPU (Guesthouse GPU-PV) -->
-        <div>
-            <div class="flex flex-row items-center justify-between mb-4">
-                <x-label class="text-neutral-300">Shared Dynamic GPU (Zero Passthrough Lock)</x-label>
-                <x-button @click="refreshGpuOverview" class="text-xs">Refresh GPU Status</x-button>
-            </div>
-            <div class="flex flex-col gap-4">
-                <ConfigCard
-                    icon="mdi:expansion-card"
-                    title="GPU Mode"
-                    desc="'shared' shares your real host GPU simultaneously via Guesthouse GPU-PV (stock signed Windows driver); 'virtual' uses QEMU software/virtio display"
-                    type="dropdown"
-                    :options="['shared', 'virtual']"
-                    v-model:value="wbConfig.config.gpu.mode"
-                />
-
-                <x-card
-                    v-if="gpuOverview && wbConfig.config.gpu.mode === 'shared'"
-                    class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-4"
-                >
-                    <!-- Runtime Status -->
-                    <div class="p-3 rounded-lg bg-black/25 border border-white/10 flex flex-row items-center justify-between gap-4">
-                        <div>
-                            <p class="m-0 font-semibold text-sm">
-                                Shared GPU Runtime (Guesthouse GPU-PV):
-                                <span v-if="gpuOverview.runtime.installed" class="text-emerald-400">
-                                    Installed ({{ gpuOverview.runtime.version || gpuOverview.runtime.source }})
-                                </span>
-                                <span v-else class="text-amber-400">Not installed</span>
-                            </p>
-                            <p class="m-0 text-xs text-neutral-400">
-                                Hyper-V GPU-PV over VMBus — Windows loads the real signed NVIDIA 617.42 driver directly (no API translation glitches, host keeps full GPU control, Desktop &amp; VNC both work).
-                            </p>
-                            <p class="m-0 mt-1 text-xs" :class="gpuOverview.runtime.nvidiaDriverReady ? 'text-emerald-400' : 'text-amber-300'">
-                                NVIDIA 617.42 Guest Driver: {{ gpuOverview.runtime.nvidiaDriverReady ? `Ready (${gpuOverview.runtime.nvidiaDriverVersion || '617.42'})` : "Not unpacked yet" }}
-                            </p>
-                            <p v-if="gpuOverview.runtime.installed && !gpuOverview.runtime.clipboardReady" class="m-0 mt-1 text-xs text-amber-300">
-                                This runtime was installed without the files for copy and paste in the Desktop view. Reinstall it to turn that on.
-                            </p>
-                            <p v-if="runtimeStatusMsg" class="m-0 mt-1 text-xs text-sky-300">{{ runtimeStatusMsg }}</p>
-                        </div>
-                        <x-button :disabled="installingRuntime" @click="installGpuRuntime()">
-                            <x-label>
-                                {{ installingRuntime ? "Installing..." : gpuOverview.runtime.installed ? "Reinstall Runtime" : "Install Runtime" }}
-                            </x-label>
-                        </x-button>
-                    </div>
-
-                    <!-- Target GPU -->
-                    <div v-if="nvidiaGpus.length > 1" class="flex flex-row items-center justify-between gap-4">
-                        <div>
-                            <h2 class="text-base font-semibold m-0">Host GPU</h2>
-                            <p class="text-xs text-neutral-400 m-0">
-                                The GPU Windows shares with Linux
-                            </p>
-                        </div>
-                        <x-select
-                            class="w-96"
-                            @change="(e: any) => (wbConfig.config.gpu.hostGpuUuid = e.detail.newValue === 'auto' ? null : e.detail.newValue)"
-                        >
-                            <x-menu>
-                                <x-menuitem value="auto" :toggled="!wbConfig.config.gpu.hostGpuUuid">
-                                    <x-label>Auto</x-label>
-                                </x-menuitem>
-                                <x-menuitem
-                                    v-for="g of nvidiaGpus"
-                                    :key="g.vulkanUuid || `${g.vendorIdHex}:${g.deviceIdHex}`"
-                                    :value="g.vulkanUuid || 'auto'"
-                                    :toggled="!!g.vulkanUuid && wbConfig.config.gpu.hostGpuUuid === g.vulkanUuid"
-                                >
-                                    <x-label>
-                                        {{ g.name }} ({{ g.deviceType }}, {{ g.vramMib }} MiB)
-                                    </x-label>
-                                </x-menuitem>
-                            </x-menu>
-                        </x-select>
-                    </div>
-                </x-card>
-            </div>
-        </div>
-
-        <!-- USB Passthrough -->
-        <div>
-            <x-label class="mb-4 text-neutral-300">USB Passthrough</x-label>
-            <x-card class="p-4 my-0 bg-neutral-800/55 border border-white/10 flex flex-col gap-3">
-                <div class="flex flex-row justify-between items-center">
-                    <span class="text-sm text-neutral-400">Pass host USB devices directly to QEMU via QMP</span>
-                    <x-button @click="refreshUsbDevices">Refresh USB</x-button>
-                </div>
-                <div
-                    v-for="pt of wbConfig.config.passedThroughDevices"
-                    :key="`${pt.vendorId}-${pt.productId}`"
-                    class="flex justify-between items-center p-2 rounded bg-white/5"
-                >
-                    <span>[{{ pt.vendorId.toString(16).padStart(4, "0") }}:{{ pt.productId.toString(16).padStart(4, "0") }}] {{ pt.manufacturer || "Unknown" }} | {{ pt.product || "Device" }}</span>
-                    <x-button @click="removeUsb(pt.vendorId, pt.productId)">Remove</x-button>
-                </div>
-                <div class="flex flex-row gap-2 items-center" v-if="availableUsbDevices.length">
-                    <x-select @change="(e: any) => (selectedUsbKey = e.detail.newValue)" class="w-96">
-                        <x-menu>
-                            <x-menuitem
-                                v-for="d of availableUsbDevices"
-                                :key="`${d.vendorId}-${d.productId}`"
-                                :value="`${d.vendorId}:${d.productId}`"
-                            >
-                                <x-label>{{ d.displayName }}{{ d.isMtp ? " (MTP)" : "" }}</x-label>
-                            </x-menuitem>
-                        </x-menu>
-                    </x-select>
-                    <x-button @click="addSelectedUsb">Add Device</x-button>
-                </div>
-            </x-card>
-        </div>
-
-        <!-- RDP Window -->
-        <div>
-            <x-label class="mb-4 text-neutral-300">RDP Window</x-label>
-            <div class="flex flex-col gap-4">
-                <ConfigCard
-                    icon="uil:scaling-right"
-                    title="Display Scaling"
-                    desc="Size of text and apps in the RDP window"
-                    type="dropdown"
-                    unit="%"
-                    :options="[100, 140, 180]"
-                    v-model:value="wbConfig.config.rdp.scale"
-                />
-                <ConfigCard
-                    icon="uil:monitor"
-                    title="Multi-Monitor Support"
-                    desc="MultiMon creates separate displays; Span stretches across all monitors."
-                    type="dropdown"
-                    :options="Object.values(MultiMonitorMode)"
-                    v-model:value="wbConfig.config.rdp.multiMonitor"
-                />
-            </div>
-        </div>
-
-        <!-- Danger Zone -->
-        <div>
-            <x-label class="mb-4 text-neutral-300">Danger Zone</x-label>
-            <x-button
-                class="!bg-red-800/20 px-4 py-1 !border-red-500/10 generic-hover flex flex-row items-center gap-2 !text-red-300"
-                @click="resetWinboat()"
-                :disabled="isResettingWinboat"
-            >
-                <Icon icon="mdi:bomb" class="size-7"></Icon>
-                <span v-if="resetQuestionCounter === 0">Reset Winboat &amp; Remove VM</span>
-                <span v-else-if="resetQuestionCounter === 1">Are you sure? This deletes the VM disk.</span>
-                <span v-else-if="resetQuestionCounter === 2">Final check: click again to confirm.</span>
-                <span v-else>Resetting Winboat...</span>
-            </x-button>
-        </div>
-
+    <div class="page config">
         <!-- Sticky Save & Status Bar -->
-        <div class="sticky bottom-0 z-10 bg-neutral-900/90 backdrop-blur border border-white/10 py-3 px-4 rounded-xl flex flex-row items-center justify-between gap-4">
-            <div class="flex flex-row items-center gap-3">
-                <x-button :disabled="isSaving" @click="saveAll()" class="w-32">
-                    <span v-if="!isSaving">Save Config</span>
-                    <x-throbber v-else class="w-8"></x-throbber>
-                </x-button>
-                <span v-if="saveError" class="text-sm text-red-400">{{ saveError }}</span>
-                <span v-else-if="saveNotice" class="text-sm text-emerald-400">{{ saveNotice }}</span>
-                <span v-else class="text-xs text-neutral-400">Changes auto-save automatically.</span>
+        <div class="between save">
+            <h1>Configuration</h1>
+            <div class="row">
+                <span role="status">
+                    <span v-if="saveError" class="error">{{ saveError }}</span>
+                    <span v-else-if="isSaving">Saving…</span>
+                    <span v-else-if="saveNotice" class="good">{{ saveNotice }}</span>
+                    <span v-else>Changes save automatically</span>
+                </span>
+                <button :disabled="isSaving || !maxNumCores" @click="saveAll"><Save />Save now</button>
+            </div>
+        </div>
+
+        <div v-if="loadError" class="message error" role="alert">{{ loadError }}</div>
+        <div class="layout" v-if="maxNumCores">
+            <nav aria-label="Configuration sections">
+                <button v-for="section in sections" :key="section" class="text-button" @click="jump(section)">
+                    {{ section }}
+                </button>
+            </nav>
+            <div class="preferences">
+                <!-- Resources -->
+                <h2 id="resources" tabindex="-1">Resources</h2>
+                <section class="panel">
+                    <ConfigCard
+                        :icon="Cpu"
+                        title="CPU"
+                        :desc="`Auto shares all ${logicalCpus} threads with Linux.`"
+                        type="dropdown"
+                        :options="cpuOptions"
+                        v-model:value="cpuChoice"
+                    />
+                    <ConfigCard
+                        :icon="MemoryStick"
+                        title="Memory"
+                        desc="Auto adjusts memory to leave enough for Linux."
+                        type="dropdown"
+                        :options="ramOptions"
+                        v-model:value="ramChoice"
+                    />
+                    <ConfigCard
+                        :icon="FolderSync"
+                        title="Shared folder"
+                        type="switch"
+                        v-model:value="wbConfig.config.vm.sharedFolderEnabled"
+                    >
+                        <template #desc>
+                            Mount a Linux folder as <code>Z:</code> in Windows using Samba
+                            (<code>\\10.0.2.4\qemu</code>).
+                        </template>
+                    </ConfigCard>
+                    <ConfigCard
+                        v-if="wbConfig.config.vm.sharedFolderEnabled"
+                        :icon="FolderOpen"
+                        title="Folder location"
+                        type="custom"
+                    >
+                        <template #desc
+                            ><code>{{ wbConfig.config.vm.sharedFolderPath || "Choose a folder" }}</code></template
+                        >
+                        <button @click="selectSharedFolder">Browse</button>
+                    </ConfigCard>
+                    <p class="message warning" v-for="warning of warnings" :key="warning">{{ warning }}</p>
+                </section>
+
+                <!-- Shared Dynamic GPU (Guesthouse GPU-PV) -->
+                <div class="between">
+                    <h2 id="graphics" tabindex="-1">Graphics</h2>
+                    <button class="text-button" @click="refreshGpuOverview"><RefreshCw />Refresh GPU</button>
+                </div>
+                <section class="panel">
+                    <ConfigCard
+                        :icon="Gpu"
+                        title="GPU mode"
+                        desc="Shared uses your NVIDIA GPU alongside Linux. Virtual uses the QEMU display."
+                        type="dropdown"
+                        :options="['shared', 'virtual']"
+                        v-model:value="wbConfig.config.gpu.mode"
+                    />
+                    <p v-if="gpuError" class="message error">{{ gpuError }}</p>
+                    <template v-if="gpuOverview && wbConfig.config.gpu.mode === 'shared'">
+                        <!-- Runtime Status -->
+                        <ConfigCard :icon="Download" title="Guesthouse GPU-PV" type="custom">
+                            <template #desc>
+                                <span v-if="gpuOverview.runtime.installed" class="good"
+                                    >Runtime installed
+                                    {{ gpuOverview.runtime.version || gpuOverview.runtime.source }}</span
+                                >
+                                <span v-else class="warning">Runtime not installed</span>
+                                <br />NVIDIA guest driver
+                                <span :class="gpuOverview.runtime.nvidiaDriverReady ? 'good' : 'warning'">
+                                    {{
+                                        gpuOverview.runtime.nvidiaDriverReady
+                                            ? (gpuOverview.runtime.nvidiaDriverVersion || "617.42") + " ready"
+                                            : "not unpacked"
+                                    }}
+                                </span>
+                                <span
+                                    v-if="gpuOverview.runtime.installed && !gpuOverview.runtime.clipboardReady"
+                                    class="block warning"
+                                >
+                                    Reinstall the runtime to enable clipboard sharing in Desktop.
+                                </span>
+                                <span v-if="runtimeStatusMsg" role="status" class="block selectable">{{
+                                    runtimeStatusMsg
+                                }}</span>
+                            </template>
+                            <button :disabled="installingRuntime" @click="installGpuRuntime">
+                                {{
+                                    installingRuntime
+                                        ? "Installing…"
+                                        : gpuOverview.runtime.installed
+                                          ? "Reinstall runtime"
+                                          : "Install runtime"
+                                }}
+                            </button>
+                        </ConfigCard>
+                        <!-- Target GPU -->
+                        <ConfigCard
+                            :icon="Monitor"
+                            title="Host GPU"
+                            :desc="gpuOverview.selectedGpu?.name || 'No compatible GPU detected'"
+                            type="custom"
+                        >
+                            <select
+                                v-if="nvidiaGpus.length > 1"
+                                aria-label="Host GPU"
+                                v-model="wbConfig.config.gpu.hostGpuUuid"
+                            >
+                                <option :value="null">Auto</option>
+                                <option
+                                    v-for="g of nvidiaGpus"
+                                    :key="g.vulkanUuid || g.deviceIdHex"
+                                    :value="g.vulkanUuid"
+                                    :disabled="!g.vulkanUuid"
+                                >
+                                    {{ g.name }} ({{ g.deviceType }}, {{ g.vramMib }} MiB)
+                                </option>
+                            </select>
+                        </ConfigCard>
+                    </template>
+                </section>
+
+                <!-- USB Passthrough -->
+                <div class="between">
+                    <h2 id="usb-passthrough" tabindex="-1">USB passthrough</h2>
+                    <button class="text-button" @click="refreshUsbDevices"><RefreshCw />Refresh USB</button>
+                </div>
+                <section class="panel">
+                    <ConfigCard
+                        v-for="pt of wbConfig.config.passedThroughDevices"
+                        :key="`${pt.vendorId}-${pt.productId}`"
+                        :icon="Usb"
+                        :title="[pt.manufacturer, pt.product].filter(Boolean).join(' ') || 'USB device'"
+                        :desc="[pt.vendorId, pt.productId].map(id => id.toString(16).padStart(4, '0')).join(':')"
+                        type="custom"
+                    >
+                        <button @click="removeUsb(pt.vendorId, pt.productId)">Remove</button>
+                    </ConfigCard>
+                    <ConfigCard
+                        :icon="Plug"
+                        title="Host devices"
+                        type="custom"
+                        :desc="
+                            availableUsbDevices.length
+                                ? 'Connect a device directly to Windows.'
+                                : 'No other USB devices available.'
+                        "
+                    >
+                        <div class="row" v-if="availableUsbDevices.length">
+                            <select aria-label="USB device" v-model="selectedUsbKey">
+                                <option disabled value="">Select a device</option>
+                                <option
+                                    v-for="d of availableUsbDevices"
+                                    :key="`${d.busNumber}-${d.deviceAddress}`"
+                                    :value="`${d.vendorId}:${d.productId}`"
+                                >
+                                    {{ d.displayName }}{{ d.isMtp ? " (MTP)" : "" }}
+                                </option>
+                            </select>
+                            <button :disabled="!selectedUsbKey" @click="addSelectedUsb">Add device</button>
+                        </div>
+                    </ConfigCard>
+                </section>
+                <!-- RDP Window -->
+                <h2 id="remote-desktop" tabindex="-1">Remote Desktop</h2>
+                <section class="panel">
+                    <ConfigCard
+                        :icon="Scaling"
+                        title="Display scaling"
+                        desc="Adjust the size of text and apps in the RDP window."
+                        type="dropdown"
+                        unit="%"
+                        :options="[100, 140, 180]"
+                        v-model:value="wbConfig.config.rdp.scale"
+                    />
+                    <ConfigCard
+                        :icon="Monitor"
+                        title="Multiple monitors"
+                        desc="MultiMon creates separate displays. Span stretches one display across all monitors."
+                        type="dropdown"
+                        :options="Object.values(MultiMonitorMode)"
+                        v-model:value="wbConfig.config.rdp.multiMonitor"
+                    />
+                </section>
+                <!-- Danger Zone -->
+                <h2 id="reset" tabindex="-1">Reset</h2>
+                <section class="panel">
+                    <ConfigCard
+                        :icon="Trash2"
+                        title="Remove virtual machine"
+                        desc="Permanently delete the VM disk and reset WinBoat."
+                        type="custom"
+                    >
+                        <button class="danger" @click="resetDialog?.showModal()">Reset WinBoat</button>
+                    </ConfigCard>
+                </section>
+                <dialog
+                    ref="resetDialog"
+                    class="panel"
+                    @close="
+                        confirmingReset = false;
+                        resetError = '';
+                    "
+                    @cancel="isResettingWinboat && $event.preventDefault()"
+                >
+                    <h2>Delete the virtual machine?</h2>
+                    <p>All files on the Windows disk will be lost. This cannot be undone.</p>
+                    <code>{{ wbConfig.config.vm.diskPath }}</code>
+                    <p v-if="resetError" class="error">{{ resetError }}</p>
+                    <div class="row">
+                        <button autofocus :disabled="isResettingWinboat" @click="resetDialog?.close()">Cancel</button>
+                        <button class="danger" :disabled="isResettingWinboat || isSaving" @click="resetWinboat">
+                            {{
+                                isResettingWinboat
+                                    ? "Resetting…"
+                                    : confirmingReset
+                                      ? "Delete disk permanently"
+                                      : "Continue"
+                            }}
+                        </button>
+                    </div>
+                </dialog>
             </div>
         </div>
     </div>
@@ -226,13 +253,39 @@
 import ConfigCard from "../components/ConfigCard.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Icon } from "@iconify/vue";
+import {
+    Cpu,
+    MemoryStick,
+    Gpu,
+    FolderSync,
+    FolderOpen,
+    Usb,
+    Plug,
+    Monitor,
+    Scaling,
+    Download,
+    Trash2,
+    RefreshCw,
+    Save,
+} from "@lucide/vue";
+import { useRoute } from "vue-router";
 import { Winboat } from "../lib/winboat";
 import { WinboatConfig } from "../lib/config";
 import { api } from "../lib/api";
-import { MultiMonitorMode, type GpuOverview, type HostUsbDevice } from "../../types";
+import { useGpu } from "../lib/gpu";
+import { MultiMonitorMode, type HostUsbDevice } from "../../types";
 import { HOST_RESERVED_RAM_GB, MIN_VM_RAM_GB } from "../lib/constants";
 
+const route = useRoute();
+const sections = ["Resources", "Graphics", "USB passthrough", "Remote Desktop", "Reset"];
+function jump(section: string) {
+    const target = document.getElementById(section.toLowerCase().replaceAll(" ", "-"));
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+}
+const resetDialog = ref<HTMLDialogElement | null>(null);
+const resetError = ref("");
+const loadError = ref("");
 const wbConfig = WinboatConfig.getInstance();
 const winboat = Winboat.getInstance();
 const maxNumCores = ref(0);
@@ -242,15 +295,11 @@ const smbdInstalled = ref(true);
 const isSaving = ref(false);
 const saveNotice = ref("");
 const saveError = ref("");
-const gpuOverview = ref<GpuOverview | null>(null);
-const installingRuntime = ref(false);
-const runtimeStatusMsg = ref("");
+const { gpuOverview, gpuError, installingRuntime, runtimeStatusMsg, refreshGpuOverview, installGpuRuntime } = useGpu();
 const hostUsb = ref<HostUsbDevice[]>([]);
 const selectedUsbKey = ref("");
-const resetQuestionCounter = ref(0);
+const confirmingReset = ref(false);
 const isResettingWinboat = ref(false);
-let unlistenRuntime: (() => void) | null = null;
-let readyForAutosave = false;
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedSave = false;
 
@@ -302,49 +351,47 @@ const ramChoice = computed({
 const warnings = computed(() => {
     const list: string[] = [];
     if (wbConfig.config.vm.sharedFolderEnabled && !smbdInstalled.value) {
-        list.push("Samba (smbd) is not installed; disable Shared Folder or install samba.");
+        list.push("Install Samba (smbd) or turn off folder sharing.");
     }
     return list;
 });
 
 onMounted(async () => {
-    await winboat.init();
-    const specs = await api.getHostSpecs();
+    const specs = await api.getHostSpecs().catch(error => {
+        loadError.value = String(error);
+        return null;
+    });
+    if (!specs) return;
     maxNumCores.value = specs.cpuCores;
     logicalCpus.value = specs.logicalCpus || specs.cpuCores;
     maxRamGb.value = Math.floor(specs.ramGb);
     smbdInstalled.value = specs.smbdInstalled;
-    await refreshGpuOverview();
-    await refreshUsbDevices();
-    unlistenRuntime = await api.onGpuRuntimeProgress(ev => {
-        runtimeStatusMsg.value = `${ev.stage}: ${ev.message}`;
-    });
     await nextTick();
-    readyForAutosave = true;
+    if (route.hash === "#graphics") document.getElementById("graphics")?.scrollIntoView();
+    await refreshUsbDevices();
 });
 
 onUnmounted(() => {
-    if (unlistenRuntime) unlistenRuntime();
     if (autosaveTimer) {
         clearTimeout(autosaveTimer);
         autosaveTimer = null;
+        void saveAll();
     }
 });
 
 watch(
-    () => wbConfig.config,
+    () => [wbConfig.config.vm, wbConfig.config.gpu, wbConfig.config.rdp],
     () => {
-        if (!readyForAutosave) return;
+        if (isResettingWinboat.value) return;
         if (autosaveTimer) clearTimeout(autosaveTimer);
-        autosaveTimer = setTimeout(() => {
-            autosaveTimer = null;
-            void saveAll();
-        }, 250);
+        autosaveTimer = setTimeout(saveAll, 250);
     },
     { deep: true },
 );
 
 async function saveAll() {
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = null;
     if (isSaving.value) {
         queuedSave = true;
         return;
@@ -354,10 +401,7 @@ async function saveAll() {
     saveError.value = "";
     try {
         await wbConfig.save();
-        saveNotice.value =
-            winboat.vmStatus.value === "Running"
-                ? "Saved ✓ Restart the VM to apply."
-                : "Saved ✓";
+        saveNotice.value = winboat.vmStatus.value === "Running" ? "Saved. Restart the VM to apply changes." : "Saved";
     } catch (e) {
         saveError.value = String(e);
     } finally {
@@ -374,45 +418,148 @@ async function selectSharedFolder() {
     if (dir) wbConfig.config.vm.sharedFolderPath = dir;
 }
 
-async function refreshGpuOverview() {
-    gpuOverview.value = await api.getGpuOverview();
-}
-
-async function installGpuRuntime() {
-    installingRuntime.value = true;
-    runtimeStatusMsg.value = "Starting download...";
-    try {
-        await api.installSharedGpuRuntime();
-        await refreshGpuOverview();
-        runtimeStatusMsg.value = "Shared GPU runtime installed and verified!";
-    } catch (e) {
-        runtimeStatusMsg.value = `Error: ${String(e)}`;
-    } finally {
-        installingRuntime.value = false;
-    }
-}
-
 async function refreshUsbDevices() {
-    hostUsb.value = await api.listUsbDevices();
+    selectedUsbKey.value = "";
+    try {
+        hostUsb.value = await api.listUsbDevices();
+    } catch (e) {
+        loadError.value = String(e);
+    }
 }
 
 async function addSelectedUsb() {
     const [vid, pid] = selectedUsbKey.value.split(":").map(Number);
     const dev = hostUsb.value.find(d => d.vendorId === vid && d.productId === pid);
     if (!dev) return;
-    await api.addUsbPassthrough(dev);
-    await wbConfig.refresh();
+    await updateUsb(() => api.addUsbPassthrough(dev));
 }
 
 async function removeUsb(vendorId: number, productId: number) {
-    await api.removeUsbPassthrough(vendorId, productId);
-    await wbConfig.refresh();
+    await updateUsb(() => api.removeUsbPassthrough(vendorId, productId));
+}
+
+async function updateUsb(change: () => Promise<void>) {
+    try {
+        await change();
+        selectedUsbKey.value = "";
+        wbConfig.config.passedThroughDevices = (await api.getConfig()).passedThroughDevices;
+    } catch (e) {
+        saveError.value = String(e);
+    }
 }
 
 async function resetWinboat() {
-    if (++resetQuestionCounter.value < 3) return;
+    if (!confirmingReset.value) {
+        confirmingReset.value = true;
+        return;
+    }
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = null;
     isResettingWinboat.value = true;
-    await winboat.resetWinboat();
-    await getCurrentWindow().close();
+    try {
+        await winboat.resetWinboat();
+        await getCurrentWindow().close();
+    } catch (e) {
+        resetError.value = String(e);
+        isResettingWinboat.value = false;
+        confirmingReset.value = false;
+    }
 }
 </script>
+
+<style scoped>
+.config {
+    max-width: 1100px;
+    padding: 0 0 40px;
+}
+.save {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    background: #151719;
+    padding: 24px 0 20px;
+    border-bottom: 1px solid var(--line);
+}
+.save .good {
+    display: inline-block;
+    animation: enter 0.2s var(--ease);
+}
+.save .row {
+    font-size: 13px;
+    color: var(--muted);
+    gap: 18px;
+}
+.save .row > span {
+    max-height: 72px;
+    overflow: auto;
+}
+.layout {
+    display: grid;
+    grid-template-columns: clamp(150px, 16vw, 190px) minmax(0, 1fr);
+    gap: 26px;
+}
+nav {
+    position: sticky;
+    top: 108px;
+    align-self: start;
+    display: grid;
+    gap: 4px;
+    margin-top: 19px;
+}
+nav button.text-button {
+    justify-content: start;
+    border-left: 2px solid transparent;
+    color: var(--secondary);
+    padding: 9px 12px;
+}
+nav button.text-button:hover,
+nav button.text-button:focus-visible {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: #ffffff06;
+}
+.preferences h2 {
+    scroll-margin-top: 112px;
+}
+.preferences h2:focus {
+    color: var(--accent);
+    outline: none;
+}
+.preferences > h2,
+.preferences > .between {
+    margin: 26px 0 12px;
+    scroll-margin-top: 106px;
+}
+.panel > * + * {
+    border-top: 1px solid var(--line);
+}
+.text-button {
+    color: var(--accent);
+}
+.text-button svg {
+    width: 15px;
+}
+select {
+    max-width: 29vw;
+    text-overflow: ellipsis;
+}
+dialog {
+    margin: auto;
+    padding: 26px;
+    width: 440px;
+    color: var(--text);
+}
+dialog::backdrop {
+    background: #070911bf;
+}
+dialog.panel > * {
+    border: 0;
+}
+dialog p {
+    margin: 14px 0;
+}
+dialog .row {
+    justify-content: end;
+    margin-top: 24px;
+}
+</style>

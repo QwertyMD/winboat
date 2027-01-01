@@ -1,226 +1,253 @@
 <template>
-    <div class="relative size-full p-16 overflow-hidden">
-        <div class="size-full rounded-3xl bg-[#1F1F1F] shadow-lg shadow-black/50 gap-4 p-5 grid grid-cols-2">
-            <div>
-                <div id="stepStatus" class="flex flex-row justify-center gap-4 pt-2">
-                    <div
-                        v-for="(_, idx) of steps"
-                        :key="idx"
-                        class="w-4 h-4 rounded-full bg-neutral-700 transition duration-1000"
-                        :class="{
-                            'bg-neutral-500': idx < currentStepIdx,
-                            'bg-violet-400': idx === currentStepIdx,
-                            'bg-neutral-700': idx > currentStepIdx,
-                        }"
-                    ></div>
-                </div>
-                <Transition name="bounce" mode="out-in">
-                    <div :key="currentStepIdx" id="stepIcon" class="flex items-center justify-center relative h-full">
-                        <Icon class="size-[60%] text-violet-400 z-30 relative" :icon="currentStep.icon" />
-                    </div>
-                </Transition>
-            </div>
-
-            <Transition name="bouncedown" mode="out-in">
-                <div :key="currentStepIdx" id="stepContent" class="overflow-y-auto pr-2">
-                    <!-- Welcome -->
-                    <div v-if="currentStep.id === 'WELCOME'" class="step-block">
-                        <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
-                        <p class="text-lg text-gray-400">
-                            WinBoat runs a direct Windows Desktop on Linux via QEMU/KVM with dynamic host-shared CPU, memory, thin-provisioned storage, and shared GPU acceleration without locking your GPU from Linux.
-                        </p>
-                        <div class="flex flex-row gap-4">
-                            <x-button toggled class="px-6" @click="currentStepIdx++">Next</x-button>
-                        </div>
-                    </div>
-
-                    <!-- Pre-Requisites -->
-                    <div v-if="currentStep.id === 'PREREQUISITES'" class="step-block">
-                        <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
-                        <ul class="text-base text-gray-300 list-none space-y-2 bg-neutral-800 p-4 rounded-lg">
-                            <li>
-                                <span :class="specs.ramGb >= MIN_HOST_RAM_GB ? 'text-green-500' : 'text-red-500'">
-                                    {{ specs.ramGb >= MIN_HOST_RAM_GB ? "✔" : "✘" }}
-                                </span>
-                                At least {{ MIN_HOST_RAM_GB }} GB RAM (Detected: {{ specs.ramGb }} GB)
-                            </li>
-                            <li>
-                                <span :class="specs.cpuCores >= 2 ? 'text-green-500' : 'text-red-500'">
-                                    {{ specs.cpuCores >= 2 ? "✔" : "✘" }}
-                                </span>
-                                At least 2 CPU cores (Detected: {{ specs.cpuCores }} cores / {{ specs.logicalCpus }} threads)
-                            </li>
-                            <li>
-                                <span :class="specs.kvmEnabled ? 'text-green-500' : 'text-red-500'">
-                                    {{ specs.kvmEnabled ? "✔" : "✘" }}
-                                </span>
-                                KVM hardware virtualization (/dev/kvm)
-                            </li>
-                            <li>
-                                <span :class="specs.qemuInstalled && specs.qemuImgInstalled ? 'text-green-500' : 'text-red-500'">
-                                    {{ specs.qemuInstalled && specs.qemuImgInstalled ? "✔" : "✘" }}
-                                </span>
-                                QEMU &amp; qemu-img installed
-                            </li>
-                            <li>
-                                <span :class="specs.ovmfCodePath ? 'text-green-500' : 'text-red-500'">
-                                    {{ specs.ovmfCodePath ? "✔" : "✘" }}
-                                </span>
-                                OVMF UEFI firmware (edk2-ovmf)
-                            </li>
-                            <li>
-                                <span :class="specs.freeRdp3Installed ? 'text-green-500' : 'text-red-500'">
-                                    {{ specs.freeRdp3Installed ? "✔" : "✘" }}
-                                </span>
-                                FreeRDP 3.x installed
-                            </li>
-                            <li class="text-neutral-400 text-sm">
-                                <span :class="specs.swtpmInstalled ? 'text-green-500' : 'text-yellow-400'">
-                                    {{ specs.swtpmInstalled ? "✔" : "•" }}
-                                </span>
-                                swtpm TPM 2.0 emulator (recommended for Windows 11)
-                            </li>
-                            <li class="text-neutral-400 text-sm">
-                                <span :class="specs.vulkaninfoInstalled ? 'text-green-500' : 'text-neutral-400'">
-                                    {{ specs.vulkaninfoInstalled ? "✔" : "•" }}
-                                </span>
-                                Vulkan GPU tools (optional, recommended for Shared Dynamic GPU)
-                            </li>
-                        </ul>
-                        <div class="flex flex-row gap-4 mt-4">
-                            <x-button class="px-6" @click="currentStepIdx--">Back</x-button>
-                            <x-button toggled class="px-6" :disabled="!prereqsOk" @click="currentStepIdx++">Next</x-button>
-                        </div>
-                    </div>
-
-                    <!-- Install Location & Media -->
-                    <div v-if="currentStep.id === 'LOCATION'" class="step-block">
-                        <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
-                        <div class="flex flex-row items-center gap-2">
-                            <x-input type="text" readonly :value="installFolder" class="!max-w-full flex-1" />
-                            <x-button toggled @click="pickInstallFolder">Select Folder</x-button>
-                        </div>
-                        <p class="text-xs text-neutral-400 m-0">Free space: {{ freeDiskGb }} GB</p>
-
-                        <div class="flex flex-row gap-3 mt-2">
-                            <x-button :toggled="!useExistingDisk" @click="useExistingDisk = false">Fresh Windows ISO</x-button>
-                            <x-button :toggled="useExistingDisk" @click="useExistingDisk = true">Import Existing Disk</x-button>
-                        </div>
-
-                        <div v-if="!useExistingDisk" class="flex flex-col gap-3 mt-2">
-                            <div class="flex flex-row items-center gap-2">
-                                <x-button @click="pickWindowsIso">Select Windows ISO</x-button>
-                                <span class="text-xs text-gray-300 truncate">{{ windowsIsoPath || "Required" }}</span>
-                            </div>
-                            <div class="flex flex-row items-center gap-2">
-                                <x-button @click="pickVirtioIso">Select VirtIO ISO (Optional)</x-button>
-                                <span class="text-xs text-gray-400 truncate">{{ virtioIsoPath || "Optional" }}</span>
-                            </div>
-                        </div>
-                        <div v-else class="flex flex-row items-center gap-2 mt-2">
-                            <x-button @click="pickExistingDisk">Select .qcow2 / .img</x-button>
-                            <span class="text-xs text-gray-300 truncate">{{ existingDiskPath || "Required" }}</span>
-                        </div>
-
-                        <div class="flex flex-row gap-4 mt-4">
-                            <x-button class="px-6" @click="currentStepIdx--">Back</x-button>
-                            <x-button toggled class="px-6" :disabled="!locationStepOk" @click="currentStepIdx++">Next</x-button>
-                        </div>
-                    </div>
-
-                    <!-- Windows & User Config -->
-                    <div v-if="currentStep.id === 'USER'" class="step-block">
-                        <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
-                        <div class="grid grid-cols-2 gap-4">
-                            <div>
-                                <label class="text-xs text-neutral-400">Windows Edition</label>
-                                <x-select @change="(e: any) => (windowsVersion = e.detail.newValue)" class="w-full">
-                                    <x-menu>
-                                        <x-menuitem v-for="(label, key) in WINDOWS_VERSIONS" :key="key" :value="key" :toggled="windowsVersion === key">
-                                            <x-label>{{ label }}</x-label>
-                                        </x-menuitem>
-                                    </x-menu>
-                                </x-select>
-                            </div>
-                            <div>
-                                <label class="text-xs text-neutral-400">Username</label>
-                                <x-input class="!max-w-full" :value="username" @input="(e: any) => (username = e.target.value)" />
-                            </div>
-                            <div>
-                                <label class="text-xs text-neutral-400">Password</label>
-                                <x-input type="password" class="!max-w-full" :value="password" @input="(e: any) => (password = e.target.value)" />
-                            </div>
-                            <div>
-                                <label class="text-xs text-neutral-400">Confirm Password</label>
-                                <x-input type="password" class="!max-w-full" :value="confirmPassword" @input="(e: any) => (confirmPassword = e.target.value)" />
-                            </div>
-                        </div>
-                        <p v-if="userValidationHint" class="text-xs text-amber-300 m-0">{{ userValidationHint }}</p>
-                        <div class="flex flex-row gap-4 mt-4">
-                            <x-button class="px-6" @click="currentStepIdx--">Back</x-button>
-                            <x-button toggled class="px-6" :disabled="!userStepOk" @click="currentStepIdx++">Next</x-button>
-                        </div>
-                    </div>
-
-                    <!-- Shared Folder -->
-                    <div v-if="currentStep.id === 'SHARING'" class="step-block">
-                        <h1 class="text-3xl font-semibold">{{ currentStep.title }}</h1>
-
-                        <p class="text-sm text-neutral-400 m-0">
-                            WinBoat picks the CPU, memory and disk amounts by itself. You can set your own CPU and memory later in Configuration.
-                        </p>
-                        <x-checkbox :toggled="folderSharing" @toggle="folderSharing = !folderSharing">
-                            <x-label>Share host folder with Windows</x-label>
-                        </x-checkbox>
-                        <p v-if="folderSharing && !specs.smbdInstalled" class="text-xs text-amber-300 m-0">
-                            Install <code>samba</code> (<code>smbd</code>) to use host folder sharing.
-                        </p>
-                        <div v-if="folderSharing" class="flex flex-row gap-2 items-center">
-                            <x-input readonly :value="sharedFolderPath" class="!max-w-full flex-1" />
-                            <x-button @click="pickSharedFolder">Browse</x-button>
-                        </div>
-                        <div class="flex flex-row gap-4 mt-4">
-                            <x-button class="px-6" @click="currentStepIdx--">Back</x-button>
-                            <x-button toggled class="px-6" @click="currentStepIdx++">Next</x-button>
-                        </div>
-                    </div>
-
-                    <!-- Review & Install -->
-                    <div v-if="currentStep.id === 'INSTALL'" class="step-block">
-                        <h1 class="text-3xl font-semibold">{{ installState || "Ready to Install" }}</h1>
-                        <p class="text-base text-gray-300">{{ installMessage || "Click Install to create your dynamic QEMU/KVM Windows VM." }}</p>
-                        <x-card
-                            v-if="installError"
-                            class="bg-red-900/30 border border-red-500/40 text-red-200 p-3 text-sm whitespace-pre-wrap"
+    <div class="page setup">
+        <!-- Welcome -->
+        <div v-if="currentStepIdx === 0" class="welcome">
+            <Harbor />
+            <section class="intro">
+                <h1>Welcome to WinBoat</h1>
+                <p>Run Windows on Linux with QEMU/KVM. Both systems share your CPU, memory and disk space.</p>
+                <h2>Set up Windows</h2>
+                <div class="sources panel">
+                    <button
+                        v-for="source in sources"
+                        :key="source.title"
+                        @click="
+                            useExistingDisk = source.existing;
+                            currentStepIdx++;
+                        "
+                    >
+                        <component :is="source.icon" />
+                        <span
+                            ><strong>{{ source.title }}</strong
+                            >{{ source.detail }}</span
                         >
-                            {{ installError }}
-                        </x-card>
-                        <div v-if="!installing && !installDone" class="flex flex-row gap-4">
-                            <x-button class="px-6" @click="currentStepIdx--">Back</x-button>
-                            <x-button toggled class="px-6" @click="beginInstall">{{ installError ? "Retry" : "Install" }}</x-button>
+                        <ChevronRight />
+                    </button>
+                </div>
+            </section>
+        </div>
+        <div v-else class="wizard">
+            <ol aria-label="Installation progress">
+                <li
+                    v-for="(step, index) in steps.slice(1)"
+                    :key="step.id"
+                    :aria-current="currentStepIdx === index + 1 ? 'step' : undefined"
+                    :class="{ complete: currentStepIdx > index + 1 }"
+                >
+                    <span
+                        ><Check v-if="currentStepIdx > index + 1" /><template v-else>{{ index + 1 }}</template></span
+                    >
+                    {{ step.title }}
+                </li>
+            </ol>
+
+            <section class="panel form-panel" :key="currentStep.id">
+                <!-- Pre-Requisites -->
+                <div v-if="currentStep.id === 'PREREQUISITES'">
+                    <h1>System check</h1>
+                    <p v-if="!native" class="warning">
+                        Open the WinBoat desktop app to check this Linux host and install Windows.
+                    </p>
+                    <p v-else-if="checkError" class="error">{{ checkError }}</p>
+                    <p v-else>
+                        {{
+                            prereqsOk
+                                ? "Your host meets the requirements."
+                                : "Resolve missing requirements to continue. WinBoat checks again every 3 seconds."
+                        }}
+                    </p>
+                    <ul v-if="native && !checkError">
+                        <li v-for="item in checks" :key="item.label" class="between check">
+                            <span class="row">
+                                <Check v-if="item.ok" class="good" aria-label="Available" />
+                                <Minus v-else-if="item.optional" aria-label="Optional" />
+                                <X v-else class="error" aria-label="Missing" />
+                                {{ item.label }}
+                            </span>
+                            <span :class="{ error: !item.ok && !item.optional }">{{
+                                item.detail || (item.ok ? "Installed" : "Missing")
+                            }}</span>
+                        </li>
+                    </ul>
+                </div>
+                <!-- Install Location & Media -->
+                <div v-else-if="currentStep.id === 'LOCATION'">
+                    <h1>Installation media</h1>
+                    <p>Choose a folder for your virtual machine and select the Windows image.</p>
+                    <label for="install-folder"
+                        >Installation folder {{ freeDiskGb !== null ? " · " + freeDiskGb + " GB free" : "" }}</label
+                    >
+                    <div class="row">
+                        <input id="install-folder" readonly :value="installFolder" />
+                        <button @click="runAction(pickInstallFolder)"><FolderOpen />Browse</button>
+                    </div>
+                    <div class="row choices">
+                        <button
+                            v-for="source in sources"
+                            :key="source.title"
+                            :aria-pressed="useExistingDisk === source.existing"
+                            @click="useExistingDisk = source.existing"
+                        >
+                            <component :is="source.icon" />{{ source.title }}
+                        </button>
+                    </div>
+                    <template v-if="!useExistingDisk">
+                        <div class="row">
+                            <input
+                                readonly
+                                aria-label="Windows ISO"
+                                :value="windowsIsoPath"
+                                placeholder="Windows ISO required"
+                            />
+                            <button @click="runAction(pickWindowsIso)">Select Windows ISO</button>
                         </div>
-                        <div v-else-if="installing && !installDone" class="flex flex-col gap-3">
-                            <x-progressbar></x-progressbar>
-                            <p class="text-xs text-neutral-400 m-0">
-                                In VNC Console, press any key when prompted to boot from CD/DVD.
-                            </p>
-                            <div class="flex flex-row gap-3">
-                                <x-button @click="api.openVmConsole()">Open VNC Console</x-button>
-                                <x-button @click="api.restartVm()">Restart VM</x-button>
-                            </div>
+                        <div class="row">
+                            <input
+                                readonly
+                                aria-label="VirtIO ISO"
+                                :value="virtioIsoPath"
+                                placeholder="Optional VirtIO drivers"
+                            />
+                            <button @click="runAction(pickVirtioIso)">Select VirtIO ISO</button>
                         </div>
-                        <div v-else>
-                            <x-button toggled class="px-6" @click="finishSetup">Finish</x-button>
-                        </div>
+                    </template>
+                    <div v-else class="row">
+                        <input
+                            readonly
+                            aria-label="Existing disk"
+                            :value="existingDiskPath"
+                            placeholder="QCOW2, IMG or RAW disk"
+                        />
+                        <button @click="runAction(pickExistingDisk)">Select disk</button>
                     </div>
                 </div>
-            </Transition>
+                <!-- Windows & User Config -->
+                <div v-else-if="currentStep.id === 'USER'">
+                    <h1>Windows account</h1>
+                    <p>
+                        {{
+                            useExistingDisk
+                                ? "Enter the account details for your Windows disk."
+                                : "Choose the edition on your ISO and create a local Windows account."
+                        }}
+                    </p>
+                    <div class="fields">
+                        <label
+                            >Windows edition
+                            <select v-model="windowsVersion">
+                                <option v-for="(label, key) in WINDOWS_VERSIONS" :key="key" :value="key">
+                                    {{ label }}
+                                </option>
+                            </select>
+                        </label>
+                        <label
+                            >Username<input v-model="username" autocomplete="off" placeholder="At least 2 characters"
+                        /></label>
+                        <label
+                            >Password<input
+                                type="password"
+                                v-model="password"
+                                autocomplete="new-password"
+                                placeholder="At least 4 characters"
+                        /></label>
+                        <label
+                            >Confirm password<input
+                                type="password"
+                                v-model="confirmPassword"
+                                autocomplete="new-password"
+                        /></label>
+                    </div>
+                    <p v-if="userValidationHint" class="warning">{{ userValidationHint }}</p>
+                </div>
+                <!-- Shared Folder -->
+                <div v-else-if="currentStep.id === 'SHARING'">
+                    <h1>Folder sharing</h1>
+                    <p>
+                        Make a Linux folder available in Windows as drive Z:. You can change this later in
+                        Configuration.
+                    </p>
+                    <label class="row sharing"
+                        ><input type="checkbox" v-model="folderSharing" />Share a folder with Windows</label
+                    >
+                    <template v-if="folderSharing">
+                        <div class="row">
+                            <input aria-label="Shared folder" readonly :value="sharedFolderPath" />
+                            <button @click="runAction(pickSharedFolder)"><FolderOpen />Browse</button>
+                        </div>
+                        <p v-if="!specs.smbdInstalled" class="warning">
+                            Install Samba (smbd) to enable folder sharing.
+                        </p>
+                    </template>
+                </div>
+                <!-- Review & Install -->
+                <div v-else aria-live="polite">
+                    <h1>{{ installState || "Review setup" }}</h1>
+                    <p v-if="installMessage && !installError">{{ installMessage }}</p>
+                    <div v-if="installError" class="message error">{{ installError }}</div>
+                    <template v-if="!installing && !installDone">
+                        <p>
+                            WinBoat allocates resources automatically. You can adjust CPU and memory later in
+                            Configuration.
+                        </p>
+                        <dl>
+                            <div>
+                                <dt>Windows</dt>
+                                <dd>{{ WINDOWS_VERSIONS[windowsVersion] }}</dd>
+                            </div>
+                            <div>
+                                <dt>Username</dt>
+                                <dd>{{ username.trim() }}</dd>
+                            </div>
+                            <div>
+                                <dt>Installation folder</dt>
+                                <dd>{{ installFolder }}</dd>
+                            </div>
+                            <div>
+                                <dt>{{ useExistingDisk ? "Disk" : "Windows ISO" }}</dt>
+                                <dd>{{ useExistingDisk ? existingDiskPath : windowsIsoPath }}</dd>
+                            </div>
+                            <div v-if="virtioIsoPath">
+                                <dt>VirtIO ISO</dt>
+                                <dd>{{ virtioIsoPath }}</dd>
+                            </div>
+                            <div>
+                                <dt>Shared folder</dt>
+                                <dd>{{ folderSharing ? sharedFolderPath : "Off" }}</dd>
+                            </div>
+                        </dl>
+                    </template>
+                    <template v-else-if="installing">
+                        <progress aria-label="Installation in progress"></progress>
+                        <p v-if="!useExistingDisk">
+                            In the VNC console, press any key when prompted to boot from CD/DVD.
+                        </p>
+                        <div class="row">
+                            <button @click="runAction(api.openVmConsole)">Open VNC console</button>
+                            <button @click="runAction(api.restartVm)">Restart VM</button>
+                        </div>
+                    </template>
+                </div>
+
+                <p v-if="actionError" role="alert" class="error">{{ actionError }}</p>
+                <div class="between navigation" v-if="!installing && !installDone">
+                    <button @click="back"><ChevronLeft />Back</button>
+                    <button v-if="currentStep.id === 'INSTALL'" class="primary" @click="beginInstall">
+                        {{ installError ? "Retry" : useExistingDisk ? "Import disk" : "Install Windows" }}
+                    </button>
+                    <button v-else class="primary" :disabled="!canContinue" @click="currentStepIdx++">
+                        Continue<ChevronRight />
+                    </button>
+                </div>
+                <button class="primary finish" v-if="installDone" @click="finishSetup">Finish</button>
+            </section>
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
-import { Icon } from "@iconify/vue";
+import Harbor from "../components/Harbor.vue";
+import { Check, ChevronLeft, ChevronRight, Disc3, FolderOpen, HardDrive, Minus, X } from "@lucide/vue";
+import { isTauri } from "@tauri-apps/api/core";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../lib/api";
@@ -229,13 +256,30 @@ import { MIN_HOST_RAM_GB, WINDOWS_VERSIONS } from "../lib/constants";
 import type { HostSpecs, InstallConfiguration } from "../../types";
 
 const $router = useRouter();
+const native = isTauri();
+const checkError = ref("");
+const actionError = ref("");
+const sources = [
+    {
+        title: "Install from ISO",
+        detail: "Create a new virtual machine with a Windows 10 or 11 ISO.",
+        icon: Disc3,
+        existing: false,
+    },
+    {
+        title: "Import existing disk",
+        detail: "Use a Windows disk in QCOW2, IMG or RAW format.",
+        icon: HardDrive,
+        existing: true,
+    },
+];
 const steps = [
-    { id: "WELCOME", title: "Welcome to WinBoat", icon: "tdesign:wave-bye-filled" },
-    { id: "PREREQUISITES", title: "Pre-Requisites", icon: "line-md:check-all" },
-    { id: "LOCATION", title: "Location & Media", icon: "line-md:folder-arrow-down-filled" },
-    { id: "USER", title: "Windows & User", icon: "line-md:account" },
-    { id: "SHARING", title: "Shared Folder", icon: "fluent:folder-link-32-filled" },
-    { id: "INSTALL", title: "Installation", icon: "line-md:downloading-loop" },
+    { id: "WELCOME", title: "Welcome" },
+    { id: "PREREQUISITES", title: "System check" },
+    { id: "LOCATION", title: "Media" },
+    { id: "USER", title: "Account" },
+    { id: "SHARING", title: "Sharing" },
+    { id: "INSTALL", title: "Install" },
 ];
 
 const currentStepIdx = ref(0);
@@ -262,7 +306,7 @@ const specs = ref<HostSpecs>({
 });
 
 const installFolder = ref("");
-const freeDiskGb = ref(100);
+const freeDiskGb = ref<number | null>(null);
 const useExistingDisk = ref(false);
 const windowsIsoPath = ref("");
 const virtioIsoPath = ref("");
@@ -282,34 +326,48 @@ const installError = ref("");
 let prereqTimer: number | null = null;
 let unlistenProgress: (() => void) | null = null;
 
-const prereqsOk = computed(
-    () =>
-        specs.value.ramGb >= MIN_HOST_RAM_GB &&
-        specs.value.cpuCores >= 2 &&
-        specs.value.kvmEnabled &&
-        specs.value.qemuInstalled &&
-        specs.value.qemuImgInstalled &&
-        !!specs.value.ovmfCodePath &&
-        specs.value.freeRdp3Installed,
-);
+const checks = computed(() => {
+    const host = specs.value;
+    return [
+        {
+            label: `At least ${MIN_HOST_RAM_GB} GB of memory`,
+            detail: `${host.ramGb} GB`,
+            ok: host.ramGb >= MIN_HOST_RAM_GB,
+        },
+        {
+            label: "At least 2 CPU cores",
+            detail: `${host.cpuCores} cores · ${host.logicalCpus} threads`,
+            ok: host.cpuCores >= 2,
+        },
+        { label: "KVM virtualization", detail: host.kvmEnabled ? "Enabled" : "Unavailable", ok: host.kvmEnabled },
+        { label: "QEMU and qemu-img", ok: host.qemuInstalled && host.qemuImgInstalled },
+        { label: "UEFI firmware (edk2-ovmf)", ok: !!host.ovmfCodePath },
+        { label: "FreeRDP 3", ok: host.freeRdp3Installed },
+        {
+            label: "TPM emulator (swtpm)",
+            detail: "Recommended for Windows 11",
+            ok: host.swtpmInstalled,
+            optional: true,
+        },
+        { label: "Vulkan tools", detail: "Optional for shared GPU", ok: host.vulkaninfoInstalled, optional: true },
+    ];
+});
+const prereqsOk = computed(() => !checkError.value && checks.value.every(item => item.optional || item.ok));
 
 const locationStepOk = computed(() => {
     if (!installFolder.value) return false;
     return useExistingDisk.value ? !!existingDiskPath.value : !!windowsIsoPath.value;
 });
 
-const RESERVED_WINDOWS_USERS = new Set([
-    "administrator",
-    "guest",
-    "defaultaccount",
-    "wdagutilityaccount",
-]);
+const RESERVED_WINDOWS_USERS = new Set(["administrator", "guest", "defaultaccount", "wdagutilityaccount"]);
 
 const userValidationHint = computed(() => {
     const trimmed = username.value.trim();
     if (RESERVED_WINDOWS_USERS.has(trimmed.toLowerCase())) {
         return `Username "${trimmed}" is reserved by Windows. Choose another username.`;
     }
+    if (trimmed.length < 2) return "Enter at least 2 characters for the username.";
+    if (password.value && password.value.length < 4) return "Use at least 4 characters for the password.";
     if (confirmPassword.value.length > 0 && password.value !== confirmPassword.value) {
         return "Passwords do not match.";
     }
@@ -317,16 +375,39 @@ const userValidationHint = computed(() => {
 });
 
 const userStepOk = computed(() => {
-    const trimmed = username.value.trim();
-    return (
-        trimmed.length >= 2 &&
-        !RESERVED_WINDOWS_USERS.has(trimmed.toLowerCase()) &&
-        password.value.length >= 4 &&
-        password.value === confirmPassword.value
-    );
+    return !userValidationHint.value && !!password.value && password.value === confirmPassword.value;
 });
 
+const canContinue = computed(() => {
+    switch (currentStep.value.id) {
+        case "PREREQUISITES":
+            return prereqsOk.value;
+        case "LOCATION":
+            return locationStepOk.value;
+        case "USER":
+            return userStepOk.value;
+        default:
+            return true;
+    }
+});
+
+async function runAction(action: () => Promise<unknown>) {
+    actionError.value = "";
+    try {
+        await action();
+    } catch (e) {
+        actionError.value = String(e);
+    }
+}
+
+function back() {
+    actionError.value = "";
+    currentStepIdx.value--;
+    installError.value = installMessage.value = installState.value = "";
+}
+
 onMounted(async () => {
+    if (!native) return;
     const user = await api.getHostUsername();
     username.value = user;
     installFolder.value = `/home/${user}/winboat`;
@@ -341,6 +422,7 @@ onMounted(async () => {
         }
     }, 3000);
     unlistenProgress = await api.onInstallProgress(ev => {
+        actionError.value = "";
         installState.value = ev.state;
         installMessage.value = ev.message;
         if (ev.state === "Completed") {
@@ -360,12 +442,19 @@ onUnmounted(() => {
 });
 
 async function refreshPrereqs() {
-    specs.value = await api.getHostSpecs();
+    try {
+        specs.value = await api.getHostSpecs();
+        checkError.value = "";
+    } catch (e) {
+        checkError.value = String(e);
+        return;
+    }
     if (installFolder.value) {
         try {
             const disk = await api.getDiskSpace(installFolder.value);
             freeDiskGb.value = disk.freeGb;
         } catch {
+            freeDiskGb.value = null;
             // ignore
         }
     }
@@ -400,53 +489,257 @@ async function pickSharedFolder() {
 }
 
 async function beginInstall() {
+    installState.value = "Preparing Windows";
+    installMessage.value = "";
     installing.value = true;
     installError.value = "";
     const cfg: InstallConfiguration = {
         windowsVersion: windowsVersion.value,
         windowsLanguage: "English",
         installFolder: installFolder.value,
-        username: username.value,
+        username: username.value.trim(),
         password: password.value,
         windowsIsoPath: useExistingDisk.value ? null : windowsIsoPath.value,
         virtioIsoPath: virtioIsoPath.value || null,
         existingDiskPath: useExistingDisk.value ? existingDiskPath.value : null,
         sharedFolderPath: folderSharing.value ? sharedFolderPath.value : null,
     };
-    await api.startInstall(cfg);
+    try {
+        await api.startInstall(cfg);
+    } catch (e) {
+        installing.value = false;
+        installState.value = "Installation failed";
+        installError.value = String(e);
+    }
 }
 
 async function finishSetup() {
-    await Winboat.getInstance().init();
-    $router.push("/home");
+    try {
+        await Winboat.getInstance().init();
+        await $router.replace("/home");
+    } catch (e) {
+        installError.value = String(e);
+    }
 }
 </script>
 
 <style scoped>
-.step-block {
-    @apply flex flex-col gap-4 h-full justify-center;
+.setup {
+    min-height: 100%;
+    display: grid;
+    align-items: center;
 }
-
-.bounce-enter-active,
-.bounce-leave-active,
-.bouncedown-enter-active,
-.bouncedown-leave-active {
-    transition: opacity 150ms ease-out, transform 150ms ease-out;
+.welcome {
+    display: grid;
+    grid-template-columns: 1.12fr 1fr;
+    gap: 5vw;
+    align-items: center;
 }
-
-.bounce-enter-from,
-.bounce-leave-to {
-    opacity: 0;
-    transform: scale(0.97);
+.intro h1 {
+    font-size: clamp(29px, 3vw, 40px);
+    letter-spacing: -0.05em;
 }
-
-.bouncedown-enter-from {
-    opacity: 0;
-    transform: translateY(8px);
+.intro p {
+    color: var(--secondary);
+    margin-top: 14px;
+    font-size: 15px;
+    line-height: 1.65;
 }
-
-.bouncedown-leave-to {
-    opacity: 0;
-    transform: translateY(-8px);
+.intro h2 {
+    margin: 32px 0 12px;
+    font-size: 16px;
+}
+.sources button {
+    width: 100%;
+    text-align: left;
+    gap: 16px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    padding: 18px;
+    color: var(--muted);
+    font-weight: 400;
+    white-space: normal;
+}
+.sources button:hover {
+    background: var(--hover);
+}
+.sources button + button {
+    border-top: 1px solid var(--line);
+}
+.sources button > svg:first-child {
+    width: 24px;
+    height: 24px;
+    color: var(--accent);
+}
+.sources button > svg:last-child {
+    transition: transform 0.2s var(--ease);
+}
+.sources button:hover > svg:last-child {
+    transform: translateX(4px);
+}
+.sources span {
+    flex: 1;
+}
+.sources strong {
+    display: block;
+    color: var(--text);
+    font-size: 16px;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+.wizard {
+    max-width: 790px;
+    width: 100%;
+    margin: 0 auto;
+}
+ol {
+    display: flex;
+    margin: 0 0 28px;
+}
+ol li {
+    display: flex;
+    align-items: center;
+    color: var(--muted);
+    font-size: 13px;
+    gap: 8px;
+}
+ol li:not(:last-child) {
+    flex: auto;
+}
+ol li:not(:last-child)::after {
+    content: "";
+    height: 1px;
+    margin: 0 12px 0 4px;
+    background: var(--border);
+    flex: auto;
+}
+ol span {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--panel);
+    border: 1px solid var(--border);
+}
+ol li[aria-current] {
+    color: var(--text);
+    font-weight: 600;
+}
+ol li[aria-current] span {
+    background: var(--accent);
+    color: var(--field);
+}
+.complete span {
+    color: var(--green);
+}
+.form-panel {
+    padding: clamp(22px, 4vh, 38px);
+}
+.form-panel p {
+    margin: 8px 0 20px;
+}
+.form-panel .row + .row {
+    margin-top: 12px;
+}
+.form-panel h1 {
+    font-size: 25px;
+}
+.navigation {
+    margin-top: 28px;
+    border-top: 1px solid var(--line);
+    padding-top: 20px;
+}
+.navigation button {
+    min-width: 100px;
+}
+.check,
+dl div {
+    padding: 10px 0;
+    font-size: 13px;
+}
+.check + .check,
+dl div + div {
+    border-top: 1px solid var(--line);
+}
+.check span + span:not(.error),
+dt {
+    color: var(--muted);
+}
+dl div {
+    display: grid;
+    grid-template-columns: 160px 1fr;
+    gap: 10px;
+}
+dd {
+    overflow-wrap: anywhere;
+}
+label {
+    font-size: 13px;
+    color: var(--secondary);
+    display: block;
+}
+label input,
+label select {
+    width: 100%;
+    margin-top: 6px;
+}
+.row input {
+    flex: 1;
+}
+.row input[type="checkbox"] {
+    flex: none;
+    min-height: 0;
+    margin: 0;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
+}
+.sharing {
+    cursor: pointer;
+}
+.choices {
+    margin: 22px 0 16px;
+}
+.choices button {
+    flex: 1;
+}
+.choices [aria-pressed="true"] {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: #362a23;
+}
+.fields {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+}
+progress {
+    width: 100%;
+    accent-color: var(--accent);
+}
+.finish {
+    margin-top: 16px;
+}
+@media (max-height: 720px) {
+    .check,
+    dl div {
+        padding-block: 7px;
+    }
+    ol,
+    .form-panel p {
+        margin-bottom: 12px;
+    }
+    .navigation {
+        margin-top: 14px;
+        padding-top: 14px;
+    }
+    .intro h2 {
+        margin: 18px 0 10px;
+    }
+    .sources button {
+        padding: 16px 22px;
+    }
 }
 </style>

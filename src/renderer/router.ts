@@ -6,10 +6,10 @@ import Blank from "./views/Blank.vue";
 import Config from "./views/Config.vue";
 
 export const routes: RouteRecordRaw[] = [
-    { path: "/", name: "Loading", component: Blank, meta: { icon: "line-md:loading-loop" } },
-    { path: "/home", name: "Home", component: Home, meta: { icon: "fluent:home-32-filled" } },
-    { path: "/setup", name: "SetupUI", component: SetupUI, meta: { icon: "fluent-mdl2:install-to-drive" } },
-    { path: "/configuration", name: "Configuration", component: Config, meta: { icon: "icon-park-outline:config" } },
+    { path: "/", name: "Loading", component: Blank },
+    { path: "/home", name: "Home", component: Home },
+    { path: "/setup", name: "SetupUI", component: SetupUI },
+    { path: "/configuration", name: "Configuration", component: Config },
 ];
 
 export const router = createRouter({

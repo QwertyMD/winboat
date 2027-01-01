@@ -2,29 +2,280 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-    @apply bg-transparent overflow-hidden text-white;
-    font-family: "Open Sans", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    font-optical-sizing: auto;
-    font-weight: 400;
-    font-style: normal;
+@font-face {
+    font-family: Inter;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
 }
 
+:root {
+    color-scheme: dark;
+    --bar: #181a1c;
+    --panel: #1d1f22;
+    --field: #111315;
+    --hover: #393c40;
+    --line: #303235;
+    --border: #3e4145;
+    --text: #f3f3ee;
+    --secondary: #c9cbca;
+    --muted: #9ca3a7;
+    --accent: #ff9762;
+    --green: #71ddae;
+    --red: #ff959e;
+    --amber: #ffd18a;
+    --radius: 8px;
+    --ease: cubic-bezier(0.2, 0.78, 0.24, 1);
+    --gap: clamp(16px, 2.9vh, 28px);
+    font:
+        14px/1.5 Inter,
+        system-ui,
+        sans-serif;
+    font-optical-sizing: auto;
+    color: var(--text);
+    background: #151719;
+}
+
+body {
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+}
+body,
+main {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+}
 /* Xel reset, why do they modify default tags anyway...? */
 body img {
-    display: unset;
-    height: unset;
-    margin: unset;
-    max-width: unset;
-    box-sizing: unset;
-    background: unset;
-    border-width: unset;
-    border-style: unset;
-    border-color: unset;
-    user-select: unset;
-    -webkit-user-modify: unset;
+    display: block;
+    height: auto;
+}
+h1,
+h2,
+h3 {
+    line-height: 1.25;
+    font-weight: 620;
+    letter-spacing: -0.025em;
+}
+h1 {
+    font-size: 28px;
+}
+h2 {
+    font-size: 19px;
+}
+h3 {
+    font-size: 15px;
+    letter-spacing: -0.012em;
+}
+p,
+small {
+    color: var(--muted);
+}
+small {
+    font-size: 12px;
+}
+code,
+.selectable,
+.message,
+.error {
+    user-select: text;
+    -webkit-user-select: text;
+    overflow-wrap: anywhere;
+}
+code {
+    color: var(--secondary);
+}
+svg.lucide {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    stroke-width: 1.8;
+}
+button,
+.button,
+select,
+input {
+    border: 1px solid var(--border);
+    background: #272a2d;
+    min-height: 38px;
+    padding: 7px 14px;
+    border-radius: 6px;
+    color: var(--text);
+    transition:
+        background-color 0.14s,
+        border-color 0.14s,
+        color 0.14s,
+        transform 0.17s var(--ease);
+}
+button,
+.button {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 560;
+    white-space: nowrap;
+}
+select {
+    cursor: pointer;
+    padding-right: 10px;
+    font-size: 13px;
+}
+input {
+    background: var(--field);
+    min-width: 0;
+}
+input:focus,
+select:focus {
+    border-color: var(--accent);
+}
+button:enabled:hover,
+.button:hover,
+select:hover {
+    background-color: var(--hover);
+    border-color: #595d60;
+}
+button:enabled:active,
+.button:active {
+    transform: translateY(1px) scale(0.98);
+}
+button:disabled {
+    cursor: default;
+    opacity: 0.48;
+}
+button.primary {
+    background: var(--accent);
+    color: #231408;
+    border-color: transparent;
+    box-shadow:
+        inset 0 1px 0 #ffffff35,
+        0 2px 2px #0003;
+    font-weight: 650;
+}
+button.primary:enabled:hover {
+    background: #ffad7e;
+    border-color: transparent;
+}
+button.danger {
+    color: var(--red);
+    background: #362129;
+    border-color: #653742;
+}
+button.danger:enabled:hover {
+    background: #532c36;
+    border-color: #934754;
+}
+button.compact,
+.compact {
+    min-height: 30px;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+}
+button.text-button,
+.text-button {
+    border: 0;
+    background: transparent;
+    color: var(--secondary);
+    padding: 5px 8px;
+    min-height: 30px;
+}
+.text-button:hover {
+    color: white;
+    background: var(--hover);
+}
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+.page {
+    width: 92%;
+    max-width: 1160px;
+    margin: auto;
+    padding: var(--gap) 0;
+}
+.panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+}
+.row,
+.between {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.between {
+    justify-content: space-between;
+}
+.center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    gap: 16px;
+    padding: 32px;
+}
+.good {
+    color: var(--green);
+}
+.error {
+    color: var(--red);
+}
+.warning {
+    color: var(--amber);
+}
+.message {
+    padding: 12px 18px;
+    font-size: 13px;
+    white-space: pre-line;
+    background: #24272a;
+    border-radius: 10px;
+}
+.spin {
+    animation: rotate 1s linear infinite;
+}
+@keyframes rotate {
+    to {
+        transform: rotate(360deg);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition: none !important;
+        animation: none !important;
+    }
 }
 
-.generic-hover {
-    @apply hover:brightness-90 transition duration-200;
+@keyframes enter {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
+    }
+}
+@keyframes reveal {
+    from {
+        opacity: 0;
+        transform: scale(0.98);
+    }
+}
+main > .page,
+.form-panel,
+.message,
+.actions > .primary {
+    animation: enter 0.2s var(--ease);
+}
+dialog[open] {
+    animation: reveal 0.16s var(--ease);
+}
+button:enabled:hover {
+    box-shadow: inset 0 1px 0 #ffffff14;
+}
+select {
+    font-weight: 500;
 }

@@ -1,5 +1,7 @@
 <template>
-    <div class="flex justify-center items-center mt-40">
-        <x-throbber class="w-16 h-16"></x-throbber>
-    </div>
+    <div class="center" role="status"><LoaderCircle class="spin" />Loading WinBoat…</div>
 </template>
+
+<script setup lang="ts">
+import { LoaderCircle } from "@lucide/vue";
+</script>

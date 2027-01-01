@@ -6,7 +6,7 @@ import * as packageJson from "./package.json";
 export default defineConfig({
     clearScreen: false,
     root: path.join(__dirname, "src", "renderer"),
-    publicDir: "public",
+    publicDir: false,
     server: {
         port: 1420,
         strictPort: true,
@@ -20,13 +20,5 @@ export default defineConfig({
         chunkSizeWarningLimit: NaN,
         target: "es2022",
     },
-    plugins: [
-        vuePlugin({
-            template: {
-                compilerOptions: {
-                    isCustomElement: tag => tag.startsWith("x-"),
-                },
-            },
-        }),
-    ],
+    plugins: [vuePlugin()],
 });

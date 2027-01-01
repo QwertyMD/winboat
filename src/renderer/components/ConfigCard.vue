@@ -1,50 +1,41 @@
 <template>
-    <x-card
-        class="flex flex-row gap-4 justify-between items-center p-2 py-3 my-0 w-full bg-neutral-800/55 border border-white/10"
-    >
+    <div class="setting">
+        <component :is="props.icon" />
         <div>
-            <div class="flex flex-row gap-2 items-center mb-2">
-                <Icon class="inline-flex text-violet-400 size-8" :icon="props.icon"></Icon>
-                <h1 class="my-0 text-lg font-semibold">{{ props.title }}</h1>
-            </div>
-            <p class="text-neutral-400 text-[0.9rem] !pt-0 !mt-0">
+            <h3>{{ props.title }}</h3>
+            <p>
                 <slot name="desc">{{ props.desc }}</slot>
             </p>
         </div>
-        <div class="flex flex-row shrink-0 gap-2 justify-center items-center">
-            <slot v-if="props.type === 'custom'"/>
-            <template v-else-if="props.type === 'dropdown'">
-                <x-select
-                    class="w-32"
-                    @change="onDropdownChange"
-                >
-                    <x-menu>
-                        <x-menuitem v-for="(opt, key) in props.options" :value="opt" :key="key" :toggled="String(value) === String(opt)">
-                            <x-label>{{ opt }}{{ props.unit ?? '' }}</x-label>
-                        </x-menuitem>
-                    </x-menu>
-                </x-select>
-            </template>
-            <template v-else-if="props.type === 'switch'">
-                <x-switch
-                    :toggled="value"
-                    @toggle="(_: any) => { value = !value; emit('toggle'); }"
-                    size="large"
-                />
-            </template>
-        </div>
-    </x-card>
+        <slot v-if="props.type === 'custom'" />
+        <select v-else-if="props.type === 'dropdown'" :aria-label="props.title" v-model="value">
+            <option v-for="opt in props.options" :key="opt" :value="opt">{{ opt }}{{ props.unit }}</option>
+        </select>
+        <button
+            v-else
+            class="switch"
+            role="switch"
+            :aria-label="props.title"
+            :aria-checked="!!value"
+            @click="
+                value = !value;
+                emit('toggle');
+            "
+        ></button>
+    </div>
 </template>
 
 <script setup lang="ts">
-import { Icon } from "@iconify/vue";
+import type { Component } from "vue";
 
 type PropsType = {
     /**
+     * Previous icon API
      * The icon displayed in the top-left corner of the card. Only accepts Iconify icon name format.
      * @example "fluent:folder-link-32-filled"
+     * Now accepts a locally bundled Vue icon component.
      */
-    icon: string;
+    icon: Component;
 
     /**
      * The title text displayed next to the icon.
@@ -64,7 +55,7 @@ type PropsType = {
      * - `custom`: Shows the default slot content.
      */
     type: "dropdown" | "switch" | "custom";
-    
+
     /**
      * Can be used to append some text after dropdown selections.
      */
@@ -73,16 +64,60 @@ type PropsType = {
     /**
      * Defines dropdown entries in case the `dropdown` type is specified.
      */
-    options?: any[];
+    options?: (string | number)[];
 };
 
 const props = defineProps<PropsType>();
 const emit = defineEmits<{ toggle: [] }>();
 const value = defineModel("value");
-
-function onDropdownChange(e: any) {
-    const newVal = e?.detail?.newValue;
-    const matched = props.options?.find(opt => String(opt) === String(newVal));
-    value.value = matched !== undefined ? matched : newVal;
-}
 </script>
+
+<style scoped>
+.setting {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 16px;
+    padding: 18px 22px;
+}
+.setting > :first-child {
+    color: var(--accent);
+    width: 21px;
+    height: 21px;
+}
+p {
+    margin-top: 4px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+select {
+    min-width: 150px;
+}
+.switch {
+    min-height: 24px;
+    padding: 3px;
+    width: 44px;
+    border: 0;
+    border-radius: 20px;
+    background: #595c62;
+    justify-content: start;
+}
+.switch::before {
+    content: "";
+    background: white;
+    border-radius: 50%;
+    width: 18px;
+    height: 18px;
+    transition: transform 0.18s;
+}
+.switch[aria-checked="true"] {
+    background: var(--accent);
+}
+.switch[aria-checked="true"]::before {
+    transform: translateX(20px);
+    background: #241507;
+}
+.switch:hover {
+    filter: brightness(1.1);
+}
+</style>

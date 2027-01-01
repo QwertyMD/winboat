@@ -37,7 +37,6 @@ export class Winboat {
 
     async init(): Promise<void> {
         if (this.#initialized) return;
-        this.#initialized = true;
 
         await WinboatConfig.getInstance().refresh();
         const initial = await api.getVmState();
@@ -46,6 +45,7 @@ export class Winboat {
         await api.onVmStateUpdated(snapshot => {
             this.#applySnapshot(snapshot);
         });
+        this.#initialized = true;
     }
 
     #applySnapshot(snapshot: Awaited<ReturnType<typeof api.getVmState>>) {

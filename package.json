@@ -1,6 +1,6 @@
 {
     "name": "winboat",
-    "version": "0.11.3",
+    "version": "0.12.0",
     "description": "Windows for Penguins",
     "type": "module",
     "scripts": {
@@ -13,16 +13,14 @@
         "build:gs": "bash build-guest-server.sh"
     },
     "dependencies": {
-        "@iconify/vue": "^5.0.0",
+        "@fontsource-variable/inter": "5.2.8",
+        "@lucide/vue": "1.20.0",
         "@tauri-apps/api": "^2",
         "@tauri-apps/plugin-dialog": "^2",
         "@tauri-apps/plugin-opener": "^2",
         "@vueuse/core": "^14.2.0",
-        "@vueuse/motion": "^3.0.3",
-        "apexcharts": "^5.3.6",
         "vue": "^3.5.27",
-        "vue-router": "^5.0.2",
-        "vue3-apexcharts": "^1.10.0"
+        "vue-router": "^5.0.2"
     },
     "devDependencies": {
         "@tauri-apps/cli": "^2",
