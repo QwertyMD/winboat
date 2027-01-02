@@ -1,13 +1,12 @@
 <template>
-    <div class="page setup">
+    <div class="setup" ref="setup">
         <!-- Welcome -->
         <div v-if="currentStepIdx === 0" class="welcome">
             <Harbor />
             <section class="intro">
                 <h1>Welcome to WinBoat</h1>
-                <p>Run Windows on Linux with QEMU/KVM. Both systems share your CPU, memory and disk space.</p>
-                <h2>Set up Windows</h2>
-                <div class="sources panel">
+                <p>Choose how to set up Windows on your Linux machine.</p>
+                <div class="sources">
                     <button
                         v-for="source in sources"
                         :key="source.title"
@@ -16,37 +15,45 @@
                             currentStepIdx++;
                         "
                     >
-                        <component :is="source.icon" />
+                        <MediaIcon :disk="source.existing" />
                         <span
                             ><strong>{{ source.title }}</strong
                             >{{ source.detail }}</span
                         >
-                        <ChevronRight />
+                        <ArrowRight />
                     </button>
                 </div>
             </section>
         </div>
         <div v-else class="wizard">
-            <ol aria-label="Installation progress">
-                <li
-                    v-for="(step, index) in steps.slice(1)"
-                    :key="step.id"
-                    :aria-current="currentStepIdx === index + 1 ? 'step' : undefined"
-                    :class="{ complete: currentStepIdx > index + 1 }"
-                >
-                    <span
-                        ><Check v-if="currentStepIdx > index + 1" /><template v-else>{{ index + 1 }}</template></span
+            <div class="steps">
+                <div class="source-label row">
+                    <MediaIcon :disk="useExistingDisk" />{{ useExistingDisk ? "Disk import" : "ISO installation" }}
+                </div>
+                <ol aria-label="Installation progress">
+                    <li
+                        v-for="(step, index) in steps.slice(1)"
+                        :key="step.id"
+                        :aria-current="currentStepIdx === index + 1 ? 'step' : undefined"
+                        :class="{ complete: currentStepIdx > index + 1 }"
                     >
-                    {{ step.title }}
-                </li>
-            </ol>
+                        <span
+                            ><Check v-if="currentStepIdx > index + 1" /><template v-else>{{
+                                index + 1
+                            }}</template></span
+                        >
+                        {{ step.title }}
+                    </li>
+                </ol>
+            </div>
 
             <section class="panel form-panel" :key="currentStep.id">
                 <!-- Pre-Requisites -->
                 <div v-if="currentStep.id === 'PREREQUISITES'">
                     <h1>System check</h1>
                     <p v-if="!native" class="warning">
-                        Open the WinBoat desktop app to check this Linux host and install Windows.
+                        Open the WinBoat desktop app to check your host and
+                        {{ useExistingDisk ? "import your disk" : "install Windows" }}.
                     </p>
                     <p v-else-if="checkError" class="error">{{ checkError }}</p>
                     <p v-else>
@@ -56,15 +63,17 @@
                                 : "Resolve missing requirements to continue. WinBoat checks again every 3 seconds."
                         }}
                     </p>
-                    <ul v-if="native && !checkError">
+                    <ul v-if="!checkError">
                         <li v-for="item in checks" :key="item.label" class="between check">
                             <span class="row">
-                                <Check v-if="item.ok" class="good" aria-label="Available" />
+                                <Circle v-if="!native" class="pending" />
+                                <Check v-else-if="item.ok" class="good" aria-label="Available" />
                                 <Minus v-else-if="item.optional" aria-label="Optional" />
                                 <X v-else class="error" aria-label="Missing" />
                                 {{ item.label }}
                             </span>
-                            <span :class="{ error: !item.ok && !item.optional }">{{
+                            <span v-if="!native">{{ item.optional ? "Optional" : "Required" }}</span>
+                            <span v-else :class="{ error: !item.ok && !item.optional }">{{
                                 item.detail || (item.ok ? "Installed" : "Missing")
                             }}</span>
                         </li>
@@ -231,7 +240,15 @@
                 <p v-if="actionError" role="alert" class="error">{{ actionError }}</p>
                 <div class="between navigation" v-if="!installing && !installDone">
                     <button @click="back"><ChevronLeft />Back</button>
-                    <button v-if="currentStep.id === 'INSTALL'" class="primary" @click="beginInstall">
+                    <a
+                        v-if="!native"
+                        class="button"
+                        href="https://github.com/QwertyMD/winboat#install-arch--cachyos"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >Installation instructions<ArrowUpRight
+                    /></a>
+                    <button v-else-if="currentStep.id === 'INSTALL'" class="primary" @click="beginInstall">
                         {{ installError ? "Retry" : useExistingDisk ? "Import disk" : "Install Windows" }}
                     </button>
                     <button v-else class="primary" :disabled="!canContinue" @click="currentStepIdx++">
@@ -245,10 +262,23 @@
 </template>
 
 <script setup lang="ts">
+import MediaIcon from "../components/MediaIcon.vue";
 import Harbor from "../components/Harbor.vue";
-import { Check, ChevronLeft, ChevronRight, Disc3, FolderOpen, HardDrive, Minus, X } from "@lucide/vue";
+import {
+    ArrowRight,
+    ArrowUpRight,
+    Circle,
+    Check,
+    ChevronLeft,
+    ChevronRight,
+    Disc3,
+    FolderOpen,
+    HardDrive,
+    Minus,
+    X,
+} from "@lucide/vue";
 import { isTauri } from "@tauri-apps/api/core";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../lib/api";
 import { Winboat } from "../lib/winboat";
@@ -262,13 +292,13 @@ const actionError = ref("");
 const sources = [
     {
         title: "Install from ISO",
-        detail: "Create a new virtual machine with a Windows 10 or 11 ISO.",
+        detail: "Create a new virtual machine from a Windows 10 or 11 ISO.",
         icon: Disc3,
         existing: false,
     },
     {
         title: "Import existing disk",
-        detail: "Use a Windows disk in QCOW2, IMG or RAW format.",
+        detail: "Start with a Windows disk in QCOW2, IMG or RAW format.",
         icon: HardDrive,
         existing: true,
     },
@@ -282,7 +312,20 @@ const steps = [
     { id: "INSTALL", title: "Install" },
 ];
 
+const setup = ref<HTMLElement>();
 const currentStepIdx = ref(0);
+watch(
+    currentStepIdx,
+    () => {
+        const title = setup.value?.querySelector("h1");
+        if (title) {
+            title.tabIndex = -1;
+            title.focus({ preventScroll: true });
+        }
+        setup.value?.parentElement?.scrollTo(0, 0);
+    },
+    { flush: "post" },
+);
 const currentStep = computed(() => steps[currentStepIdx.value]);
 
 const specs = ref<HostSpecs>({
@@ -524,118 +567,224 @@ async function finishSetup() {
 </script>
 
 <style scoped>
-.setup {
-    min-height: 100%;
+h1:focus {
+    outline: none;
+}
+.check .pending {
+    width: 12px;
+    height: 12px;
+    color: var(--muted);
+}
+.setup,
+.welcome {
+    height: 100%;
     display: grid;
-    align-items: center;
 }
 .welcome {
-    display: grid;
-    grid-template-columns: 1.12fr 1fr;
-    gap: 5vw;
-    align-items: center;
+    grid-template-rows: minmax(270px, 1fr) auto;
+}
+.intro {
+    text-align: center;
+    align-self: center;
+    padding: 0 24px clamp(20px, 6vh, 84px);
+    animation: enter 0.35s var(--ease);
 }
 .intro h1 {
-    font-size: clamp(29px, 3vw, 40px);
-    letter-spacing: -0.05em;
+    font-size: clamp(36px, 3.55vw, 54px);
+    letter-spacing: -0.052em;
+    font-weight: 680;
+    line-height: 1.14;
 }
 .intro p {
+    font-size: clamp(15px, 1.34vw, 18px);
+    letter-spacing: -0.018em;
+    margin-top: 12px;
     color: var(--secondary);
-    margin-top: 14px;
-    font-size: 15px;
-    line-height: 1.65;
 }
-.intro h2 {
-    margin: 32px 0 12px;
-    font-size: 16px;
+.sources {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+    margin: clamp(26px, 4.8vh, 52px) auto 0;
+    max-width: 850px;
 }
 .sources button {
-    width: 100%;
+    padding: 24px;
+    gap: 20px;
+    min-height: 126px;
     text-align: left;
-    gap: 16px;
-    border: none;
-    border-radius: 0;
-    background: transparent;
-    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: linear-gradient(115deg, #ffffff06, transparent), var(--panel);
+    box-shadow:
+        inset 0 1px #ffffff08,
+        0 8px 16px #0000001a;
     color: var(--muted);
-    font-weight: 400;
+    font-size: 14px;
+    font-weight: 440;
     white-space: normal;
+    transition:
+        transform 0.23s var(--ease),
+        border-color 0.2s,
+        background-color 0.2s;
 }
-.sources button:hover {
-    background: var(--hover);
+.sources button:enabled:hover,
+.sources button:focus-visible {
+    background-color: var(--control);
+    border-color: var(--accent);
+    transform: translateY(-3px);
 }
-.sources button + button {
-    border-top: 1px solid var(--line);
-}
-.sources button > svg:first-child {
-    width: 24px;
-    height: 24px;
-    color: var(--accent);
-}
-.sources button > svg:last-child {
-    transition: transform 0.2s var(--ease);
-}
-.sources button:hover > svg:last-child {
-    transform: translateX(4px);
+.sources button:active {
+    translate: 0 2px;
 }
 .sources span {
     flex: 1;
 }
 .sources strong {
     display: block;
+    font-weight: 620;
+    font-size: 18px;
+    line-height: 1.3;
+    letter-spacing: -0.028em;
     color: var(--text);
-    font-size: 16px;
-    font-weight: 600;
-    margin-bottom: 4px;
+    margin-bottom: 6px;
+}
+.sources svg {
+    transition:
+        transform 0.32s var(--ease),
+        color 0.2s;
+}
+.sources svg:first-child {
+    width: 60px;
+    height: 60px;
+}
+
+.sources svg:last-child {
+    width: 20px;
+    height: 20px;
+}
+.sources button:hover svg:first-child {
+    transform: translateY(-3px) rotate(-6deg);
+}
+.sources button:hover svg:last-child {
+    transform: translateX(4px);
+    color: var(--accent);
+}
+@media (max-width: 800px) {
+    .setup .wizard {
+        min-height: auto;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+    .source-label.row {
+        display: none;
+    }
+    .wizard .form-panel {
+        padding: 18px;
+    }
+    .navigation {
+        flex-wrap: wrap;
+    }
+    .wizard ol {
+        display: flex;
+        justify-content: space-between;
+        gap: 4px;
+        padding: 0;
+    }
+    .wizard ol li {
+        font-size: 12px;
+        gap: 6px;
+        flex-direction: column;
+        padding-bottom: 6px;
+    }
+    .wizard ol li::after {
+        display: none;
+    }
+    .sources {
+        grid-template-columns: 1fr;
+        max-width: 440px;
+        gap: 12px;
+    }
+    .sources button {
+        padding: 16px 20px;
+        min-height: 100px;
+    }
 }
 .wizard {
-    max-width: 790px;
-    width: 100%;
-    margin: 0 auto;
+    width: min(92%, 960px);
+    min-height: min(100%, 610px);
+    margin: auto;
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 40px;
+    align-items: start;
+    padding-block: 24px;
 }
+.source-label {
+    font-weight: 620;
+    letter-spacing: -0.02em;
+    font-size: 16px;
+    padding-top: 14px;
+}
+.source-label svg {
+    width: 34px;
+}
+
 ol {
-    display: flex;
-    margin: 0 0 28px;
+    padding: 24px 0;
 }
 ol li {
+    position: relative;
     display: flex;
     align-items: center;
+    gap: 14px;
     color: var(--muted);
-    font-size: 13px;
-    gap: 8px;
-}
-ol li:not(:last-child) {
-    flex: auto;
+    font-weight: 540;
+    padding-bottom: 30px;
 }
 ol li:not(:last-child)::after {
     content: "";
-    height: 1px;
-    margin: 0 12px 0 4px;
+    position: absolute;
+    left: 15px;
+    top: 32px;
+    bottom: 0;
+    width: 1px;
     background: var(--border);
-    flex: auto;
+}
+ol li.complete::after {
+    background: var(--accent);
 }
 ol span {
-    width: 26px;
-    height: 26px;
     display: grid;
     place-items: center;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
-    background: var(--panel);
     border: 1px solid var(--border);
+    background: var(--panel);
+    font-variant-numeric: tabular-nums;
+    transition: background 0.2s;
 }
 ol li[aria-current] {
     color: var(--text);
-    font-weight: 600;
 }
 ol li[aria-current] span {
     background: var(--accent);
-    color: var(--field);
+    color: var(--on-accent);
+    border-color: var(--accent);
 }
 .complete span {
-    color: var(--green);
+    color: var(--accent);
+    border-color: var(--accent);
 }
 .form-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 400px;
     padding: clamp(22px, 4vh, 38px);
+}
+.form-panel > div:first-child {
+    flex: 1;
 }
 .form-panel p {
     margin: 8px 0 20px;
@@ -680,6 +829,9 @@ label {
     color: var(--secondary);
     display: block;
 }
+label[for="install-folder"] {
+    margin-bottom: 6px;
+}
 label input,
 label select {
     width: 100%;
@@ -697,7 +849,9 @@ label select {
     accent-color: var(--accent);
 }
 .sharing {
+    display: flex;
     cursor: pointer;
+    font-weight: 540;
 }
 .choices {
     margin: 22px 0 16px;
@@ -708,7 +862,7 @@ label select {
 .choices [aria-pressed="true"] {
     color: var(--accent);
     border-color: var(--accent);
-    background: #362a23;
+    background: var(--hover);
 }
 .fields {
     display: grid;
@@ -727,7 +881,6 @@ progress {
     dl div {
         padding-block: 7px;
     }
-    ol,
     .form-panel p {
         margin-bottom: 12px;
     }
@@ -735,11 +888,40 @@ progress {
         margin-top: 14px;
         padding-top: 14px;
     }
-    .intro h2 {
-        margin: 18px 0 10px;
+    .wizard {
+        padding-block: 12px;
     }
     .sources button {
         padding: 16px 22px;
+        min-height: 108px;
+    }
+}
+@media (max-width: 480px) {
+    .intro {
+        padding-inline: 16px;
+    }
+    .intro h1 {
+        font-size: clamp(26px, 8vw, 34px);
+    }
+    .sources button {
+        gap: 12px;
+        padding: 16px;
+    }
+    .sources svg:first-child {
+        width: 48px;
+        height: 48px;
+    }
+    .sources strong {
+        font-size: 16px;
+    }
+    .sources {
+        margin-top: 24px;
+    }
+    .navigation button,
+    .navigation a {
+        min-width: auto;
+        padding-inline: 9px;
+        font-size: 12px;
     }
 }
 </style>

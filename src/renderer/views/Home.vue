@@ -1,202 +1,230 @@
 <template>
-    <div class="page home">
-        <div class="dashboard">
-            <section class="machine">
-                <div class="between identity">
-                    <h1 class="row">
-                        <svg viewBox="0 0 21 21" fill="currentColor" aria-hidden="true">
-                            <path d="M0 0h10v10H0zm11 0h10v10H11zM0 11h10v10H0zm11 0h10v10H11z" />
-                        </svg>
-                        {{ WINDOWS_VERSIONS[vm.windowsVersion] ?? "Windows" }}
-                    </h1>
-                    <!-- Status Text -->
-                    <div class="row status" role="status">
-                        <span
-                            :class="{
-                                good: running,
-                                warning: status === 'Paused' || status === 'Starting',
-                                error: status === 'Error',
-                            }"
-                        >
-                            <i></i>{{ status === "Error" ? "Failed to start" : status }}
-                        </span>
-                    </div>
-                </div>
-                <Harbor :night="!powered" :paused="status === 'Paused'" />
-                <!-- Action Buttons -->
-                <div class="row actions">
-                    <button class="primary" disabled v-if="busy || status === 'Starting'">
-                        <LoaderCircle class="spin" />{{ busy ? "Working…" : "Starting…" }}
-                    </button>
-                    <button class="primary" v-else-if="status === 'Stopped' || status === 'Error'" @click="handleStart">
-                        <Play fill="currentColor" />Start VM
-                    </button>
-                    <template v-else>
-                        <template v-if="running">
-                            <button
-                                class="primary"
-                                :disabled="!sharedGpuActive && !online"
-                                id="desktop"
-                                aria-keyshortcuts="Control+Enter"
-                                @click="winboat.openDesktop()"
-                                :title="
-                                    sharedGpuActive
-                                        ? 'Open the shared GPU desktop (Ctrl+Enter)'
-                                        : 'Open Windows via FreeRDP (Ctrl+Enter)'
-                                "
+    <div class="home">
+        <Harbor :night="!powered" />
+        <div class="page">
+            <div class="dashboard">
+                <section class="machine">
+                    <div class="row identity">
+                        <h1 class="row">
+                            <svg viewBox="0 0 21 21" fill="currentColor" aria-hidden="true">
+                                <path d="M0 0h10v10H0zm11 0h10v10H11zM0 11h10v10H0zm11 0h10v10H11z" />
+                            </svg>
+                            {{ WINDOWS_VERSIONS[vm.windowsVersion] ?? "Windows" }}
+                        </h1>
+                        <!-- Status Text -->
+                        <div class="row status" role="status">
+                            <span
+                                :class="{
+                                    good: running,
+                                    warning: status === 'Paused' || status === 'Starting',
+                                    error: status === 'Error',
+                                }"
                             >
-                                <Monitor />Desktop
-                            </button>
-                            <button
-                                v-if="sharedGpuActive && online"
-                                @click="winboat.openRdp()"
-                                title="Open via FreeRDP"
-                            >
-                                RDP
-                            </button>
-                            <button @click="winboat.openVnc()" title="Open VNC console">VNC</button>
-                            <div class="divider"></div>
-                            <button class="icon" title="Pause VM" @click="powerAction('pauseVm')"><Pause /></button>
-                            <button class="icon" title="Restart VM" @click="restartVm"><RotateCw /></button>
-                        </template>
-                        <button v-else class="primary" @click="powerAction('unpauseVm')"><Play />Resume</button>
-                        <button class="icon stop" title="Stop VM" @click="powerAction('stopVm')"><Power /></button>
-                    </template>
-                </div>
-                <div class="row machine-info">
-                    <span class="row"
-                        ><i :class="{ good: online }"></i>Guest API {{ online ? "online" : "offline" }}</span
-                    >
-                    <span>QEMU/KVM</span>
-                    <button class="text-button" @click="openQemuLogFile().catch(e => (lastError = String(e)))">
-                        <FileText />QEMU log<ArrowUpRight />
-                    </button>
-                </div>
-            </section>
-            <!-- Dynamic Resource Cards -->
-            <section class="instruments">
-                <div class="between heading">
-                    <h2>Resources</h2>
-                    <RouterLink class="button text-button" to="/configuration"><Settings2 />Configure</RouterLink>
-                </div>
-                <!-- CPU -->
-                <ResourceMeter
-                    title="CPU"
-                    :icon="Cpu"
-                    tint="#ff975d"
-                    :value="guestMetrics ? metrics.cpu.usage.toFixed(1) : null"
-                    unit="%"
-                    :percent="guestMetrics ? metrics.cpu.usage : null"
-                    :detail="metrics.cpu.frequency && online ? (metrics.cpu.frequency / 1000).toFixed(2) + ' GHz' : ''"
-                >
-                    <div class="between">
-                        <span>{{ typeof threads === "number" ? threads + " threads" : threads }}</span>
-                        <span>{{ vm.dynamicCpu ? "Dynamic" : "Fixed" }}</span>
-                    </div>
-                </ResourceMeter>
-                <!-- RAM -->
-                <ResourceMeter
-                    title="Memory"
-                    :icon="MemoryStick"
-                    tint="#69ced0"
-                    :value="guestMetrics ? gb(metrics.ram.used) : null"
-                    unit="GB"
-                    :percent="guestMetrics ? metrics.ram.percentage : null"
-                    :detail="guestMetrics ? 'of ' + gb(metrics.ram.total) + ' GB' : ''"
-                >
-                    <div class="between">
-                        <span
-                            >Host usage
-                            {{
-                                powered && winboat.hostRamRssMb.value ? gb(winboat.hostRamRssMb.value) + " GB" : "—"
-                            }}</span
-                        >
-                        <span :title="memoryHint">
-                            {{ vm.dynamicMemory ? memoryMode : vm.ramGb + " GB" }}
-                            {{
-                                vm.dynamicMemory && powered && winboat.ramCeilingMb.value
-                                    ? " · " + gb(winboat.ramCeilingMb.value) + " GB cap"
-                                    : ""
-                            }}
-                        </span>
-                    </div>
-                </ResourceMeter>
-                <!-- Storage -->
-                <ResourceMeter
-                    title="Storage"
-                    :icon="HardDrive"
-                    tint="#f0c278"
-                    :value="diskUsed === null ? null : gb(diskUsed)"
-                    :unit="guestDisk ? 'GB' : 'GB on host'"
-                    :percent="diskUsed !== null && diskTotal ? (100 * diskUsed) / diskTotal : null"
-                    :detail="'of ' + gb(diskTotal) + ' GB'"
-                >
-                    <div class="between">
-                        <span :title="'Virtual disk capacity · ' + gb(diskCap) + ' GB'"
-                            >{{ guestDisk ? "Host usage" : "Disk format" }} {{ diskDetail }}</span
-                        >
-                        <div class="row">
-                            <button class="compact" :disabled="!online || diskActionBusy" @click="reclaimSpace">
-                                Reclaim (TRIM)
-                            </button>
-                            <button class="compact" :disabled="diskActionBusy" @click="expandDisk">+64 GB</button>
+                                <i></i>{{ status === "Error" ? "Failed to start" : status }}
+                            </span>
                         </div>
                     </div>
-                </ResourceMeter>
-                <!-- Shared GPU Quick Setup Banner -->
-                <section class="graphics" aria-label="Graphics">
-                    <RouterLink class="between" to="/configuration#graphics" title="Configure graphics">
-                        <Gpu />
-                        <div class="gpu-name">
-                            <h3>{{ shared ? "Shared GPU" : "Virtual GPU" }}</h3>
-                            <p>
-                                {{
-                                    shared
-                                        ? gpuOverview?.selectedGpu?.name || "Guesthouse GPU-PV"
-                                        : "QEMU virtual display"
-                                }}
-                            </p>
-                        </div>
-                        <span v-if="shared" :class="{ good: gpuStatus === 'Active', warning: gpuSetupHint }">{{
-                            gpuStatus
-                        }}</span>
-                        <ChevronRight />
-                    </RouterLink>
-                    <div v-if="gpuError" class="between hint">
-                        <span class="error">{{ gpuError }}</span
-                        ><button @click="refreshGpuOverview">Retry</button>
-                    </div>
-                    <div v-else-if="shared && gpuOverview && !gpuOverview.runtime.installed" class="between hint">
-                        <div>
-                            <template v-if="hasNvidia">
-                                Install Guesthouse GPU-PV and the NVIDIA 617.42 driver to share your GPU with Windows.
+
+                    <!-- Action Buttons -->
+                    <div class="row actions">
+                        <button class="primary" disabled v-if="busy || status === 'Starting'">
+                            <LoaderCircle class="spin" />{{ busy ? "Working…" : "Starting…" }}
+                        </button>
+                        <button
+                            class="primary"
+                            v-else-if="status === 'Stopped' || status === 'Error'"
+                            @click="handleStart"
+                        >
+                            <Play fill="currentColor" />Start VM
+                        </button>
+                        <template v-else>
+                            <template v-if="running">
+                                <button
+                                    class="primary"
+                                    :disabled="!sharedGpuActive && !online"
+                                    id="desktop"
+                                    aria-keyshortcuts="Control+Enter"
+                                    @click="winboat.openDesktop()"
+                                    :title="
+                                        sharedGpuActive
+                                            ? 'Open the shared GPU desktop (Ctrl+Enter)'
+                                            : 'Open Windows via FreeRDP (Ctrl+Enter)'
+                                    "
+                                >
+                                    <Monitor />Desktop
+                                </button>
+                                <button
+                                    v-if="sharedGpuActive && online"
+                                    @click="winboat.openRdp()"
+                                    title="Open via FreeRDP"
+                                >
+                                    RDP
+                                </button>
+                                <button @click="winboat.openVnc()" title="Open VNC console">VNC</button>
+                                <div class="divider"></div>
+                                <button class="icon" title="Pause VM" @click="powerAction('pauseVm')"><Pause /></button>
+                                <button class="icon" title="Restart VM" @click="restartVm"><RotateCw /></button>
                             </template>
-                            <template v-else
-                                >Choose virtual graphics in Configuration to run without an NVIDIA GPU.</template
-                            >
-                            <p v-if="runtimeStatusMsg" role="status">{{ runtimeStatusMsg }}</p>
-                        </div>
-                        <button v-if="hasNvidia" :disabled="installingRuntime" @click="installGpuRuntime">
-                            {{ installingRuntime ? "Installing…" : "Install shared GPU runtime" }}
+                            <button v-else class="primary" @click="powerAction('unpauseVm')"><Play />Resume</button>
+                            <button class="icon stop" title="Stop VM" @click="powerAction('stopVm')"><Power /></button>
+                        </template>
+                    </div>
+                    <div class="row machine-info">
+                        <span class="row"
+                            ><i :class="{ good: online }"></i>Guest API {{ online ? "online" : "offline" }}</span
+                        >
+                        <span>QEMU/KVM</span>
+                        <button class="text-button" @click="openQemuLogFile().catch(e => (lastError = String(e)))">
+                            <FileText />QEMU log<ArrowUpRight />
                         </button>
                     </div>
-                    <div v-else-if="gpuSetupHint" class="between hint">
-                        {{ gpuSetupHint.text }}
-                        <button v-if="gpuSetupHint.restart" :disabled="busy" @click="restartVm">Restart VM</button>
-                    </div>
                 </section>
-            </section>
-        </div>
-        <div v-if="lastError || lastNotice" role="status" class="message between" :class="{ error: lastError }">
-            {{ lastError || lastNotice }}
-            <button class="text-button" title="Dismiss" @click="lastError = lastNotice = null"><X /></button>
-        </div>
-        <div v-if="vm.installed && !vm.installCompleted && !online" class="message warning">
-            Windows is still installing. Open VNC to check progress. Setup finishes when the guest API connects.
-        </div>
+                <div v-if="lastError || lastNotice" role="status" class="message between" :class="{ error: lastError }">
+                    {{ lastError || lastNotice }}
+                    <button class="text-button" title="Dismiss" @click="lastError = lastNotice = null"><X /></button>
+                </div>
+                <div v-if="vm.installed && !vm.installCompleted && !online" class="message warning">
+                    Windows is still installing. Open VNC to check progress. Setup finishes when the guest API connects.
+                </div>
 
-        <div v-if="diskNotice" role="status" class="message between">
-            {{ diskNotice }}<button class="text-button" title="Dismiss" @click="diskNotice = ''"><X /></button>
+                <div v-if="diskNotice" role="status" class="message between">
+                    {{ diskNotice }}<button class="text-button" title="Dismiss" @click="diskNotice = ''"><X /></button>
+                </div>
+                <!-- Dynamic Resource Cards -->
+                <section class="instruments panel">
+                    <div class="between heading">
+                        <h2>Resources</h2>
+                        <RouterLink class="button text-button" to="/configuration"><Settings2 />Configure</RouterLink>
+                    </div>
+                    <div class="meters">
+                        <!-- CPU -->
+                        <ResourceMeter
+                            title="CPU"
+                            :icon="Cpu"
+                            tint="var(--accent)"
+                            :value="guestMetrics ? metrics.cpu.usage.toFixed(1) : null"
+                            unit="%"
+                            :percent="guestMetrics ? metrics.cpu.usage : null"
+                            :detail="
+                                metrics.cpu.frequency && online
+                                    ? (metrics.cpu.frequency / 1000).toFixed(2) + ' GHz'
+                                    : ''
+                            "
+                        >
+                            <div class="between">
+                                <span>{{ typeof threads === "number" ? threads + " threads" : threads }}</span>
+                                <span>{{ vm.dynamicCpu ? "Dynamic" : "Fixed" }}</span>
+                            </div>
+                        </ResourceMeter>
+                        <!-- RAM -->
+                        <ResourceMeter
+                            title="Memory"
+                            :icon="MemoryStick"
+                            tint="#d4d4d4"
+                            :value="guestMetrics ? gb(metrics.ram.used) : null"
+                            unit="GB"
+                            :percent="guestMetrics ? metrics.ram.percentage : null"
+                            :detail="guestMetrics ? 'of ' + gb(metrics.ram.total) + ' GB' : ''"
+                        >
+                            <div class="between">
+                                <span
+                                    >Host
+                                    {{
+                                        powered && winboat.hostRamRssMb.value
+                                            ? gb(winboat.hostRamRssMb.value) + " GB"
+                                            : "—"
+                                    }}</span
+                                >
+                                <span :title="memoryHint">
+                                    {{ vm.dynamicMemory ? memoryMode : vm.ramGb + " GB" }}
+                                    {{
+                                        vm.dynamicMemory && powered && winboat.ramCeilingMb.value
+                                            ? " · " + gb(winboat.ramCeilingMb.value) + " GB cap"
+                                            : ""
+                                    }}
+                                </span>
+                            </div>
+                        </ResourceMeter>
+                        <!-- Storage -->
+                        <ResourceMeter
+                            title="Storage"
+                            :icon="HardDrive"
+                            tint="#a9a9a9"
+                            :value="diskUsed === null ? null : gb(diskUsed)"
+                            :unit="guestDisk ? 'GB' : 'GB on host'"
+                            :percent="diskUsed !== null && diskTotal ? (100 * diskUsed) / diskTotal : null"
+                            :detail="'of ' + gb(diskTotal) + ' GB'"
+                        >
+                            <div class="between">
+                                <span :title="'Virtual disk capacity · ' + gb(diskCap) + ' GB'"
+                                    >{{ guestDisk ? "Host" : "" }} {{ diskDetail }}</span
+                                >
+                                <div class="row">
+                                    <button
+                                        class="compact"
+                                        title="Reclaim disk space (TRIM)"
+                                        :disabled="!online || diskActionBusy"
+                                        @click="reclaimSpace"
+                                    >
+                                        Reclaim
+                                    </button>
+                                    <button
+                                        class="compact"
+                                        title="Expand disk capacity by 64 GB"
+                                        :disabled="diskActionBusy"
+                                        @click="expandDisk"
+                                    >
+                                        +64 GB
+                                    </button>
+                                </div>
+                            </div>
+                        </ResourceMeter>
+                    </div>
+                    <!-- Shared GPU Quick Setup Banner -->
+                    <section class="graphics" aria-label="Graphics">
+                        <RouterLink class="between" to="/configuration#graphics" title="Configure graphics">
+                            <Gpu />
+                            <div class="gpu-name">
+                                <h3>{{ shared ? "Shared GPU" : "Virtual GPU" }}</h3>
+                                <p>
+                                    {{
+                                        shared
+                                            ? gpuOverview?.selectedGpu?.name || "Guesthouse GPU-PV"
+                                            : "QEMU virtual display"
+                                    }}
+                                </p>
+                            </div>
+                            <span v-if="shared" :class="{ good: gpuStatus === 'Active', warning: gpuSetupHint }">{{
+                                gpuStatus
+                            }}</span>
+                            <ChevronRight />
+                        </RouterLink>
+                        <div v-if="gpuError" class="between hint">
+                            <span class="error">{{ gpuError }}</span
+                            ><button @click="refreshGpuOverview">Retry</button>
+                        </div>
+                        <div v-else-if="shared && gpuOverview && !gpuOverview.runtime.installed" class="between hint">
+                            <div>
+                                <template v-if="hasNvidia">
+                                    Install Guesthouse GPU-PV and the NVIDIA 617.42 driver to share your GPU with
+                                    Windows.
+                                </template>
+                                <template v-else
+                                    >Choose virtual graphics in Configuration to run without an NVIDIA GPU.</template
+                                >
+                                <p v-if="runtimeStatusMsg" role="status">{{ runtimeStatusMsg }}</p>
+                            </div>
+                            <button v-if="hasNvidia" :disabled="installingRuntime" @click="installGpuRuntime">
+                                {{ installingRuntime ? "Installing…" : "Install shared GPU runtime" }}
+                            </button>
+                        </div>
+                        <div v-else-if="gpuSetupHint" class="between hint">
+                            {{ gpuSetupHint.text }}
+                            <button v-if="gpuSetupHint.restart" :disabled="busy" @click="restartVm">Restart VM</button>
+                        </div>
+                    </section>
+                </section>
+            </div>
         </div>
     </div>
 </template>
@@ -236,17 +264,10 @@ const { gpuOverview, gpuError, installingRuntime, runtimeStatusMsg, refreshGpuOv
 const diskActionBusy = ref(false);
 const diskNotice = ref("");
 
-const {
-    vmStatus: status,
-    isOnline: online,
-    metrics,
-    vmActionLoading: busy,
-    sharedGpuActive,
-    lastError,
-    lastNotice,
-} = winboat;
+const { vmStatus: status, isOnline, metrics, vmActionLoading: busy, sharedGpuActive, lastError, lastNotice } = winboat;
 const vm = computed(() => wbConfig.config.vm);
 const running = computed(() => status.value === "Running");
+const online = computed(() => running.value && isOnline.value);
 const powered = computed(() => running.value || status.value === "Paused");
 // The guest can answer health checks before its first metrics sample.
 const guestMetrics = computed(() => online.value && metrics.value.ram.total > 0);
@@ -367,43 +388,49 @@ async function expandDisk() {
 <style scoped>
 .home {
     min-height: 100%;
-    display: grid;
-    align-content: center;
-    gap: 16px;
+    display: flex;
+    flex-direction: column;
+}
+.harbor {
+    flex: 1 0 clamp(258px, 44vh, 620px);
+}
+.page {
+    animation: enter 0.24s var(--ease);
+    max-width: 1120px;
+    padding: 0 0 18px;
 }
 .dashboard {
     display: grid;
-    grid-template-columns: 1.08fr 1fr;
-    gap: clamp(30px, 5vw, 76px);
+    gap: var(--gap);
 }
 .machine {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-width: 0;
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
 }
 .identity {
-    margin-bottom: 22px;
+    flex-wrap: wrap;
+    gap: 8px 18px;
 }
 h1 {
     gap: 14px;
-    font-size: clamp(24px, 2.35vw, 32px);
+    font-size: clamp(25px, 2.5vw, 34px);
+    font-weight: 660;
     letter-spacing: -0.045em;
 }
 h1 svg {
-    width: 0.78em;
-    flex-shrink: 0;
+    width: 0.82em;
+    color: var(--accent);
 }
 .status {
-    font-size: 14px;
     font-weight: 540;
-    white-space: nowrap;
     color: var(--secondary);
 }
 .status span {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
 }
 i {
     display: inline-block;
@@ -413,9 +440,7 @@ i {
     border-radius: 50%;
 }
 .good i {
-    box-shadow: 0 0 9px #66e2b380;
-}
-.status .good i {
+    box-shadow: 0 0 10px currentColor;
     animation: signal 3s infinite;
 }
 @keyframes signal {
@@ -424,24 +449,25 @@ i {
     }
 }
 .actions {
-    margin: 20px 0;
+    grid-column: 2;
+    grid-row: 1/3;
     gap: 8px;
 }
 .actions button {
     height: 46px;
-    min-width: 44px;
-    padding: 0 15px;
+    padding: 0 16px;
     font-size: 14px;
+    border-radius: 12px;
 }
 .actions .primary {
-    flex: 1;
+    min-width: 154px;
 }
 .actions .icon {
     padding: 0;
     width: 46px;
 }
 .actions .stop:hover {
-    color: var(--red);
+    color: var(--accent);
 }
 .actions button:hover svg {
     transform: translateY(-1px);
@@ -466,46 +492,65 @@ i {
 .machine-info span {
     gap: 8px;
 }
-.machine-info .text-button {
-    margin-left: auto;
-}
 .text-button {
-    gap: 5px;
-    padding: 4px;
-    color: var(--muted);
+    gap: 6px;
+    padding: 4px 6px;
+    color: var(--secondary);
 }
 .text-button svg {
     width: 15px;
 }
 .instruments {
-    display: grid;
-    grid-template-rows: auto repeat(3, 1fr) auto;
+    --inset: clamp(16px, 1.8vw, 26px);
+    border-color: var(--line);
 }
 .heading {
-    padding-bottom: 16px;
-    border-bottom: 1px solid var(--line);
+    padding: 14px var(--inset) 0;
 }
 .heading h2 {
-    font-size: 21px;
+    font-size: 18px;
 }
 .heading a:hover,
 .text-button:hover {
-    color: var(--text);
+    color: var(--accent);
+}
+.meters {
+    display: grid;
+    grid-template-columns: 1fr 1.05fr 1.15fr;
+    margin: var(--inset) 0;
+}
+.resource {
+    padding-inline: var(--inset);
+}
+.resource + .resource {
+    border-left: 1px solid var(--line);
 }
 .resource .between {
-    gap: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-height: 30px;
+}
+.resource .row {
+    gap: 6px;
 }
 .graphics {
     font-size: 13px;
+    border-top: 1px solid var(--line);
 }
 .graphics a {
-    padding: 20px 0 4px;
-    gap: 12px;
+    padding: 18px var(--inset);
+    gap: 14px;
     color: var(--secondary);
+    border-radius: 0 0 var(--radius) var(--radius);
+    transition: background-color 0.2s;
+}
+.graphics a:hover {
+    background: var(--control);
 }
 .graphics a > svg:first-child {
-    width: 22px;
-    height: 22px;
+    width: 21px;
+    height: 21px;
+    color: var(--accent);
 }
 .graphics a > svg:last-child {
     width: 16px;
@@ -519,17 +564,16 @@ i {
 }
 .gpu-name {
     flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 14px;
 }
 .gpu-name h3 {
     color: var(--text);
 }
-.gpu-name p {
-    margin-top: 4px;
-}
 .hint {
-    flex-wrap: wrap;
     overflow-wrap: anywhere;
-    padding-top: 15px;
+    padding: 0 var(--inset) 16px;
     color: var(--secondary);
 }
 @media (max-width: 1100px) {
@@ -539,32 +583,36 @@ i {
     }
     .actions .icon {
         width: 40px;
-        min-width: 40px;
     }
-    h1 {
-        font-size: 23px;
-        gap: 10px;
-    }
-    .dashboard {
-        gap: 34px;
+    .actions .primary {
+        min-width: 124px;
     }
     .machine-info {
         gap: 12px;
         font-size: 12px;
     }
-}
-@media (max-height: 700px) {
-    .identity {
-        margin-bottom: 16px;
+    .resource .between {
+        font-size: 12px;
     }
-    .actions {
-        margin: 16px 0 12px;
+}
+@media (max-height: 740px) {
+    .dashboard {
+        gap: 14px;
+    }
+    .instruments {
+        --inset: 16px;
     }
     .heading {
-        padding-bottom: 12px;
+        padding-top: 8px;
+    }
+    .meters {
+        margin-block: 10px;
     }
     .graphics a {
-        padding-top: 14px;
+        padding-block: 12px;
+    }
+    .page {
+        padding-bottom: 8px;
     }
 }
 </style>

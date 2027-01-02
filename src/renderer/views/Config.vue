@@ -1,5 +1,5 @@
 <template>
-    <div class="page config">
+    <div class="page config" ref="page">
         <!-- Sticky Save & Status Bar -->
         <div class="between save">
             <h1>Configuration</h1>
@@ -17,8 +17,14 @@
         <div v-if="loadError" class="message error" role="alert">{{ loadError }}</div>
         <div class="layout" v-if="maxNumCores">
             <nav aria-label="Configuration sections">
-                <button v-for="section in sections" :key="section" class="text-button" @click="jump(section)">
-                    {{ section }}
+                <button
+                    v-for="section in sections"
+                    :key="section.id"
+                    class="text-button"
+                    :aria-current="active === section.id ? 'location' : undefined"
+                    @click="jump(section.id)"
+                >
+                    <component :is="section.icon" />{{ section.name }}
                 </button>
             </nav>
             <div class="preferences">
@@ -219,6 +225,7 @@
                     </ConfigCard>
                 </section>
                 <dialog
+                    aria-labelledby="reset-title"
                     ref="resetDialog"
                     class="panel"
                     @close="
@@ -227,7 +234,7 @@
                     "
                     @cancel="isResettingWinboat && $event.preventDefault()"
                 >
-                    <h2>Delete the virtual machine?</h2>
+                    <h2 id="reset-title">Delete the virtual machine?</h2>
                     <p>All files on the Windows disk will be lost. This cannot be undone.</p>
                     <code>{{ wbConfig.config.vm.diskPath }}</code>
                     <p v-if="resetError" class="error">{{ resetError }}</p>
@@ -268,6 +275,7 @@ import {
     RefreshCw,
     Save,
 } from "@lucide/vue";
+import { useEventListener, usePreferredReducedMotion } from "@vueuse/core";
 import { useRoute } from "vue-router";
 import { Winboat } from "../lib/winboat";
 import { WinboatConfig } from "../lib/config";
@@ -277,12 +285,37 @@ import { MultiMonitorMode, type HostUsbDevice } from "../../types";
 import { HOST_RESERVED_RAM_GB, MIN_VM_RAM_GB } from "../lib/constants";
 
 const route = useRoute();
-const sections = ["Resources", "Graphics", "USB passthrough", "Remote Desktop", "Reset"];
-function jump(section: string) {
-    const target = document.getElementById(section.toLowerCase().replaceAll(" ", "-"));
+const sections = [
+    { name: "Resources", id: "resources", icon: Cpu },
+    { name: "Graphics", id: "graphics", icon: Gpu },
+    { name: "USB passthrough", id: "usb-passthrough", icon: Usb },
+    { name: "Remote Desktop", id: "remote-desktop", icon: Monitor },
+    { name: "Reset", id: "reset", icon: Trash2 },
+];
+const page = ref<HTMLElement>();
+const active = ref("resources");
+const reducedMotion = usePreferredReducedMotion();
+function jump(id: string) {
+    const target = document.getElementById(id);
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    target?.scrollIntoView({ behavior: reducedMotion.value === "reduce" ? "instant" : "smooth" });
+    active.value = id;
 }
+useEventListener(
+    () => page.value?.parentElement,
+    "scroll",
+    () => {
+        const top = page.value?.querySelector(".save")?.getBoundingClientRect().bottom;
+        if (!top) return;
+        let current = sections[0];
+        for (const section of sections) {
+            const heading = document.getElementById(section.id);
+            if (!heading || heading.getBoundingClientRect().top > top + 40) break;
+            current = section;
+        }
+        active.value = current.id;
+    },
+);
 const resetDialog = ref<HTMLDialogElement | null>(null);
 const resetError = ref("");
 const loadError = ref("");
@@ -367,7 +400,7 @@ onMounted(async () => {
     maxRamGb.value = Math.floor(specs.ramGb);
     smbdInstalled.value = specs.smbdInstalled;
     await nextTick();
-    if (route.hash === "#graphics") document.getElementById("graphics")?.scrollIntoView();
+    if (route.hash === "#graphics") jump("graphics");
     await refreshUsbDevices();
 });
 
@@ -476,7 +509,7 @@ async function resetWinboat() {
     position: sticky;
     z-index: 1;
     top: 0;
-    background: #151719;
+    background: var(--bg);
     padding: 24px 0 20px;
     border-bottom: 1px solid var(--line);
 }
@@ -495,7 +528,7 @@ async function resetWinboat() {
 }
 .layout {
     display: grid;
-    grid-template-columns: clamp(150px, 16vw, 190px) minmax(0, 1fr);
+    grid-template-columns: 192px minmax(0, 1fr);
     gap: 26px;
 }
 nav {
@@ -508,18 +541,25 @@ nav {
 }
 nav button.text-button {
     justify-content: start;
-    border-left: 2px solid transparent;
-    color: var(--secondary);
-    padding: 9px 12px;
+    gap: 12px;
+    color: var(--muted);
+    padding: 11px 12px;
 }
 nav button.text-button:hover,
 nav button.text-button:focus-visible {
+    color: var(--text);
+    background: var(--panel);
+}
+nav button.text-button[aria-current] {
     color: var(--accent);
-    border-color: var(--accent);
-    background: #ffffff06;
+    background: var(--control);
+}
+.preferences {
+    /* Leave enough scroll range to bring Reset below the sticky save bar. */
+    padding-bottom: max(0px, calc(100vh - 360px));
 }
 .preferences h2 {
-    scroll-margin-top: 112px;
+    scroll-margin-top: 110px;
 }
 .preferences h2:focus {
     color: var(--accent);
@@ -529,6 +569,12 @@ nav button.text-button:focus-visible {
 .preferences > .between {
     margin: 26px 0 12px;
     scroll-margin-top: 106px;
+}
+.panel:has(.setting):hover {
+    border-color: var(--border);
+}
+.panel {
+    transition: border-color 0.2s;
 }
 .panel > * + * {
     border-top: 1px solid var(--line);
@@ -540,18 +586,13 @@ nav button.text-button:focus-visible {
     width: 15px;
 }
 select {
-    max-width: 29vw;
+    max-width: min(28vw, 320px);
     text-overflow: ellipsis;
 }
 dialog {
-    margin: auto;
-    padding: 26px;
     width: 440px;
-    color: var(--text);
 }
-dialog::backdrop {
-    background: #070911bf;
-}
+
 dialog.panel > * {
     border: 0;
 }

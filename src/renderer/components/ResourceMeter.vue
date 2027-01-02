@@ -1,5 +1,5 @@
 <template>
-    <section class="resource">
+    <section class="resource" :style="{ '--tint': tint }">
         <div class="between">
             <h3 class="row"><component :is="icon" />{{ title }}</h3>
             <div class="reading">
@@ -12,12 +12,13 @@
             class="track"
             :role="percent === null ? undefined : 'meter'"
             :aria-label="title + ' usage'"
-            :aria-valuenow="percent ?? undefined"
+            :aria-valuemin="percent === null ? undefined : 0"
+            :aria-valuemax="percent === null ? undefined : 100"
+            :aria-valuenow="percent === null ? undefined : Math.min(100, Math.max(0, percent))"
             :title="percent === null ? undefined : percent.toFixed(1) + '%'"
         >
             <div
                 :style="{
-                    background: tint,
                     transform: 'scaleX(' + Math.min(1, Math.max(0, (percent ?? 0) / 100)) + ')',
                 }"
             ></div>
@@ -40,58 +41,60 @@ defineProps<{
 <style scoped>
 .resource {
     display: grid;
-    align-content: center;
-    padding: clamp(14px, 2.4vh, 26px) 0;
-    border-bottom: 1px solid var(--line);
+    align-content: start;
+}
+.resource > .between {
+    min-height: 24px;
 }
 h3 {
-    font-size: 16px;
+    font-size: 15px;
+    gap: 8px;
 }
 h3 svg.lucide {
-    color: var(--secondary);
+    color: var(--tint);
     width: 19px;
     height: 19px;
 }
 .reading {
     display: flex;
-    gap: 5px;
+    gap: 4px;
     align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: end;
     color: var(--secondary);
-    font-size: 14px;
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
 }
 strong {
-    font-weight: 550;
+    font-weight: 600;
     font-size: 21px;
     line-height: 1;
     color: var(--text);
-    letter-spacing: -0.03em;
+    letter-spacing: -0.035em;
 }
 .detail {
     color: var(--muted);
-    margin-left: 4px;
-    font-size: 13px;
+    margin-left: 2px;
+    font-size: 12px;
 }
 .track {
-    background: #323539;
-    margin: 13px 0 9px;
-    mask: repeating-linear-gradient(90deg, #000 0 calc(2% - 2px), transparent 0 2%);
+    background: var(--border);
+    margin: 14px 0 10px;
+    mask: repeating-linear-gradient(90deg, #000 0 calc(2.5% - 2px), transparent 0 2.5%);
 }
 .track div {
-    height: 11px;
+    background: var(--tint);
+    height: 13px;
     transform-origin: left;
-    transition: transform 0.35s var(--ease);
+    transition: transform 0.4s var(--ease);
 }
 .details {
     font-size: 13px;
     color: var(--muted);
 }
 @media (max-height: 700px) {
-    .resource {
-        padding: 12px 0;
-    }
     .track {
-        margin: 9px 0 7px;
+        margin: 10px 0 6px;
     }
 }
 </style>

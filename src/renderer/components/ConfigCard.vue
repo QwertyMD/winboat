@@ -92,6 +92,7 @@ p {
 }
 select {
     min-width: 150px;
+    padding-left: 12px;
 }
 .switch {
     min-height: 24px;
@@ -99,25 +100,28 @@ select {
     width: 44px;
     border: 0;
     border-radius: 20px;
-    background: #595c62;
+    background: var(--border);
     justify-content: start;
 }
 .switch::before {
     content: "";
-    background: white;
+    background: var(--text);
     border-radius: 50%;
     width: 18px;
     height: 18px;
-    transition: transform 0.18s;
+    transition: transform 0.24s var(--ease);
 }
 .switch[aria-checked="true"] {
     background: var(--accent);
 }
 .switch[aria-checked="true"]::before {
     transform: translateX(20px);
-    background: #241507;
+    background: var(--on-accent);
 }
-.switch:hover {
-    filter: brightness(1.1);
+.switch:enabled:hover {
+    background: var(--muted);
+}
+.switch[aria-checked="true"]:enabled:hover {
+    background: var(--secondary);
 }
 </style>
